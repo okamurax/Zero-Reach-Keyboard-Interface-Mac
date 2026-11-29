@@ -31,7 +31,11 @@ INIT_LUA = os.path.join(ROOT, "hammerspoon", "init.lua")
 SHELF_SWIFT = os.path.join(ROOT, "downloads-shelf", "DownloadsShelf.swift")
 AHK = os.path.join(ROOT, "karabiner", "assets", "ahk", "parallels_window_move.ahk")
 CHROME_EXT = os.path.join(ROOT, "chrome-extension")
-KARABINER_CLI = "/Library/Application Support/org.pqrs/Karabiner-Elements/bin/karabiner_cli"
+# 置き場所は Karabiner の版で違う (新しい版はアプリの中)。見つかった方を使う
+KARABINER_CLI = next((p for p in [
+    "/Applications/Karabiner-Elements.app/Contents/Helpers/karabiner_cli",
+    "/Library/Application Support/org.pqrs/Karabiner-Elements/bin/karabiner_cli",
+] if os.path.exists(p)), "")
 
 CFG = ks.Config(KARABINER_JSON)
 

@@ -568,6 +568,9 @@ final class TerminalPane: NSObject, WKScriptMessageHandler, WKNavigationDelegate
     var reader: DispatchSourceRead?
     var pending = Data()      // xterm へまだ渡していない出力
     var feeding = false       // xterm へ渡している最中 (その間に届いた分はまとめて次に渡す)
+    var readerPaused = false  // xterm へ渡している間は読むのを止める (出力し続けるコマンドで読み取りが終わらなくなるのを防ぐ)
+    var outbox: [UInt8] = []  // 端末へまだ書けていない入力
+    var writer: DispatchSourceWrite?   // outbox が残っている間だけ、書けるようになったら続きを書く
     var size = winsize(ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0)
 
     override init() {
@@ -644,25 +647,42 @@ final class TerminalPane: NSObject, WKScriptMessageHandler, WKNavigationDelegate
         reader = src
     }
 
+    // 1 回に読むのは 256KB まで。残りは次の呼び出しで読む (読める間は呼ばれ続ける)。
+    // 読み切るまで回すと、yes のように出力し続けるコマンドで読み取りが終わらず、窓もホットキーも止まる
     func readOutput() {
         var buf = [UInt8](repeating: 0, count: 65536)
-        while true {
+        var total = 0
+        while total < 262144 {
             let n = read(fd, &buf, buf.count)
-            if n > 0 { pending.append(contentsOf: buf[0..<n]); continue }
+            if n > 0 { pending.append(contentsOf: buf[0..<n]); total += n; continue }
             if n < 0 && errno == EAGAIN { break }
             ended()   // 0 か EIO: シェルが終わった
             break
         }
         feed()
+        // 渡しきれていない分が 1MB を超えたら、xterm へ渡し終わるまで読まない (出力し続けるコマンドで pending が膨らみ続けないように)。
+        // feed の完了で再開する。毎回止めると、1 往復で端末の小さな受け皿の分しか読めず、普段の出力まで遅くなる
+        if feeding, pending.count > 1_048_576, let reader, !readerPaused {
+            reader.suspend()
+            readerPaused = true
+        }
     }
 
     func ended() {
         reader?.cancel()
         reader = nil
+        readerPaused = false
+        writer?.cancel()
+        writer = nil
+        outbox.removeAll()
         close(fd)
         fd = -1
-        var status: Int32 = 0
-        waitpid(pid, &status, 0)
+        // 子の終了待ちは裏で。端末が閉じても子が残っている場合に、ここで待つと窓もホットキーも止まるため
+        let child = pid
+        DispatchQueue.global().async {
+            var status: Int32 = 0
+            waitpid(child, &status, 0)
+        }
         pending.append(contentsOf: Array("\r\n[シェルが終了しました。キーを押すと起動し直します]\r\n".utf8))
     }
 
@@ -673,18 +693,40 @@ final class TerminalPane: NSObject, WKScriptMessageHandler, WKNavigationDelegate
         let chunk = pending.base64EncodedString()
         pending.removeAll()
         view.evaluateJavaScript("feed('\(chunk)')") { [weak self] _, _ in
-            self?.feeding = false
-            self?.feed()
+            guard let self else { return }
+            self.feeding = false
+            if self.readerPaused {
+                self.readerPaused = false
+                self.reader?.resume()
+            }
+            self.feed()
         }
     }
 
     func send(_ s: String) {
         guard fd >= 0 else { start(); return }   // シェルが終わっていたら、キーを押した時に起動し直す
-        let bytes = Array(s.utf8)
-        var off = 0
-        while off < bytes.count {
-            let n = bytes[off...].withUnsafeBufferPointer { write(fd, $0.baseAddress, $0.count) }
-            if n > 0 { off += n } else if errno != EAGAIN { break }
+        outbox += Array(s.utf8)
+        flush()
+    }
+
+    // 書けるだけ書き、書けなかった分は書けるようになった時 (writer) に続ける。
+    // 中のプログラムが入力を読まない間 (長いビルドの最中など) に長い文章を貼ると詰まるが、その場で書けるまで待たない
+    // (前は待ち続けたので、窓もホットキーも止まり、強制終了するしかなかった)
+    func flush() {
+        while !outbox.isEmpty {
+            let n = outbox.withUnsafeBufferPointer { write(fd, $0.baseAddress, $0.count) }
+            if n > 0 { outbox.removeFirst(n); continue }
+            if n < 0 && errno == EAGAIN { break }
+            outbox.removeAll()   // 書けない (シェルが終わった等)。後始末は読み取り側の ended で行う
+        }
+        if outbox.isEmpty {
+            writer?.cancel()
+            writer = nil
+        } else if writer == nil {
+            let w = DispatchSource.makeWriteSource(fileDescriptor: fd, queue: .main)
+            w.setEventHandler { [weak self] in self?.flush() }
+            w.resume()
+            writer = w
         }
     }
 
