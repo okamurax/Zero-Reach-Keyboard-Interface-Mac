@@ -616,6 +616,12 @@ refresh = function()
                         end
                     end
                     -- どのアイテムにも当たらなかった = 空き領域。
+                    -- 右クリック → Mission Control をトグル (F13+R と同じ。キー送出なしの hs.spaces のAPI)。
+                    -- canvas はボタンを区別せず全部 mouseDown で来るので、押されているボタンを見て分ける
+                    if hs.eventtap.checkMouseButtons().right then
+                        hs.spaces.toggleMissionControl()
+                        return
+                    end
                     -- 同じバー上で DBLCLICK_SEC 以内に2回目 → 「デスクトップを表示」をトグル。
                     -- 最小化と違いウィンドウは非最小化のまま画面外へ退避するだけなので、
                     -- allWindows() に残りタスクバーから消えない (要望: 最小化せずデスクトップ表示)。
