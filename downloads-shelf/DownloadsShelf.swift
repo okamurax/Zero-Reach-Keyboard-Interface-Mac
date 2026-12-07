@@ -1495,8 +1495,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
         collection.deselectAll(nil)
         updateTrashButton()
         // Finder のゴミ箱と同じ扱い (「戻す」が効く)。表示はフォルダ監視の再読込で消える
-        NSWorkspace.shared.recycle(urls) { _, error in
-            if let error { NSLog("[DownloadsShelf] recycle failed: \(error)") }
+        // 失敗は画面に出す (前はログだけで、押しても何も起きないように見えた。ログの中身は伏せ字になり読めない)
+        NSWorkspace.shared.recycle(urls) { [weak self] _, error in
+            guard let error, let self else { return }
+            DispatchQueue.main.async {
+                let alert = NSAlert(error: error)
+                alert.messageText = "ゴミ箱に入れられませんでした"
+                let ns = error as NSError
+                alert.informativeText = "\(ns.localizedDescription)\n\n[\(ns.domain) \(ns.code)]"
+                    + ((ns.userInfo[NSUnderlyingErrorKey] as? NSError).map { "\n← \($0.domain) \($0.code): \($0.localizedDescription)" } ?? "")
+                alert.beginSheetModal(for: self.window)
+            }
         }
     }
     // MARK: - 名前の変更
