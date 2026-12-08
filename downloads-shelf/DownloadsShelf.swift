@@ -1466,9 +1466,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
             preview.previewItem = nil
             preview.isHidden = true
             cutterBox.isHidden = false
-            // 書き出しの ⌘S は付けない (SwiftUI のショートカットは窓全体に効き、一覧にフォーカスがあっても書き出しが走る。
-            // DownloadsShelf にはショートカットを置かない)
-            let view = CutterView(url: url, exportShortcut: nil, acceptsKeys: { [weak self] in
+            let view = CutterView(url: url, acceptsKeys: { [weak self] in
                 guard let self else { return false }
                 return self.cutterActive && self.window.isKeyWindow
             })
