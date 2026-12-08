@@ -11,8 +11,11 @@
 前提 (ドキュメントに書かれておらず、実機の動きから決めたもの):
   - to_delayed_action の待ちは from の key_down から数える。
   - 待ちを取り消すのは、その後の key_down (同じキーの2回目も含む) とマウスボタン。
-  - 取り消し (to_if_canceled) は、その key_down に当たったマニピュレーターの to を実行した「後」に走る。
-    こうしないと、スペース右の3回目の BS と左 Cmd の2回叩きが実機どおりに出ない。
+  - 取り消し (to_if_canceled) は、各マニピュレーターが自分の from を見る前に自分の待ちを取り消す形で走る
+    (Karabiner 17 の basic.hpp manipulate() の順)。つまり 1 回の key_down で、リスト上で当たったものより
+    前にあるマニピュレーターの取り消し → 当たったものの to → 後ろにあるものの取り消し、の順になる。
+    実機で確認: スペース右を 300ms 以内に 3 回叩くと BS は 1 回 (2 回目だけ)。左 Cmd の 2 回叩きは
+    2 回目用がリスト上で前にあるので、この順でも出る。
 """
 
 import json
@@ -246,16 +249,26 @@ class Simulator:
         key = self.cfg.simple.get(phys, phys)
         for h in self.held.values():
             h.alone = False
-        m, used = first_match(self.cfg.manipulators, key, self.held_modifiers(), self.env)
-        cancelled, self.pending = self.pending, []
-        if m:
+        # マニピュレーターをリスト順に見て、それぞれ「自分の待ちの取り消し → (まだ当たりが無ければ) 当たりの判定と to」。
+        # 前にあるものの取り消しで変数が変わると、後ろの当たりはその後の値で決まる
+        cancelled = {id(pm) for _, pm in self.pending}
+        self.pending = []
+        m, used, h = None, None, None
+        mods = self.held_modifiers()
+        for pm in self.cfg.manipulators:
+            if id(pm) in cancelled:
+                self._run(pm.delayed.get("to_if_canceled", []), set())
+            if m or pm.from_key != key:
+                continue
+            u = modifiers_match(pm, mods)
+            if u is None or not all(condition_match(c, self.env) for c in pm.conditions):
+                continue
+            m, used = pm, u
             out_keys = self._run(m.to, used, hold=True)
             h = _Held(m, used, out_keys, self.now)
-        else:
-            self.output.append((key, frozenset(self.held_modifiers())))
+        if not m:
+            self.output.append((key, frozenset(mods)))
             h = _Held(None, set(), [key], self.now)
-        for _, pm in cancelled:
-            self._run(pm.delayed.get("to_if_canceled", []), set())
         if m and m.delayed:
             self.pending.append((self.now + m.delay_ms, m))
         self.held[phys] = h

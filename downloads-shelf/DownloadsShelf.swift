@@ -1460,10 +1460,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
             cutterHost = nil
         }
         cutterActive = false
+        // 空の cutterBox でも QuickLook の上に重なっていればクリック・スクロールを奪うので、動画の時だけ出す
+        cutterBox.isHidden = true
         if let url, isVideoFile(url) {
             preview.previewItem = nil
             preview.isHidden = true
-            let view = CutterView(url: url, acceptsKeys: { [weak self] in
+            cutterBox.isHidden = false
+            // 書き出しの ⌘S は付けない (SwiftUI のショートカットは窓全体に効き、一覧にフォーカスがあっても書き出しが走る。
+            // DownloadsShelf にはショートカットを置かない)
+            let view = CutterView(url: url, exportShortcut: nil, acceptsKeys: { [weak self] in
                 guard let self else { return false }
                 return self.cutterActive && self.window.isKeyWindow
             })

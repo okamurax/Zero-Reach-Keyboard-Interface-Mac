@@ -106,7 +106,7 @@ AX の応答待ちは `hs.window.timeout(1)` で1秒に制限している。既�
 | 右`Shift` | `Tab` |
 | `Tab` | 英数 (= 英数(Tab)レイヤーのトリガ) |
 | 英数 | `F13` (= F13レイヤーのトリガ) |
-| かな | `F21` (試し中: 300ms 以内に続けて叩いた2回目以降が Backspace、押したまま J/K/L も Backspace。F13 と一緒なら押した瞬間に Delete) |
+| かな | `F21` (試し中: 300ms 以内に続けて叩いた2回目が Backspace。3回目は1回目扱いに戻るので、続けて叩くと偶数回目だけ Backspace。押したまま J/K/L も Backspace。F13 と一緒なら押した瞬間に Delete) |
 | 左`Cmd` ⇔ 左`Ctrl` | 役割入れ替え |
 
 ### 英数(Tab)レイヤー

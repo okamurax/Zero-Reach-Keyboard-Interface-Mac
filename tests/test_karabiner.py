@@ -103,8 +103,11 @@ class Behaviour(unittest.TestCase):
     def test_space_right_backspace(self):
         one = run(steps=[lambda s: s.tap(KANA, s.now + 50)])
         self.assertEqual(one, [], "1回目は何も出さない")
+        # 実機: 続けて叩くと偶数回目だけ BS (3 回目は 2 回目の待ちの取り消しで変数が倒れ 1 回目扱い)
         three = run(steps=[lambda s: [s.tap(KANA, s.now + 150) for _ in range(3)]])
-        self.assertEqual(three, ["delete_or_backspace"] * 2)
+        self.assertEqual(three, ["delete_or_backspace"])
+        four = run(steps=[lambda s: [s.tap(KANA, s.now + 150) for _ in range(4)]])
+        self.assertEqual(four, ["delete_or_backspace"] * 2)
         slow = run(steps=[lambda s: [s.tap(KANA, s.now + 600) for _ in range(2)]])
         self.assertEqual(slow, [], "間が空いたら2回目も1回目扱い")
         jkl = run(steps=[lambda s: press(s, KANA, "j", "k")])

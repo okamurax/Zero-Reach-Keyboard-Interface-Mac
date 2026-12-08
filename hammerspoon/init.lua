@@ -62,7 +62,8 @@ end
 --   left   = 左端が一番左の画面
 --   right  = 右端が一番右の画面
 --   center = 母艦 (メニューバーのある主画面。下段の中央)
---   top    = 上端が一番上の画面 (母艦の上に置いた画面)
+--   top    = 上端が一番上の画面 (母艦の上に置いた画面)。母艦より上に画面が無ければ nil
+--            (画面 1 枚で F13+C 2 回を押した時に、母艦へ Dock 幅を考えない最大化が走らないように)
 local function screenFor(role)
     if role == "center" then return hs.screen.primaryScreen() end
     local best
@@ -74,6 +75,9 @@ local function screenFor(role)
             or (role == "top" and f.y < best:fullFrame().y) then
             best = s
         end
+    end
+    if role == "top" and best and best:fullFrame().y >= hs.screen.primaryScreen():fullFrame().y then
+        return nil
     end
     return best
 end
