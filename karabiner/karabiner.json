@@ -1258,9 +1258,34 @@
                                         "name": "f13_pressed",
                                         "type": "variable_if",
                                         "value": 1
+                                    },
+                                    {
+                                        "bundle_identifiers": ["^com\\.parallels\\.desktop\\.console$", "^com\\.parallels\\.winapp\\."],
+                                        "type": "frontmost_application_if"
                                     }
                                 ],
-                                "description": "F13+Z (Chrome 以外) = 何もしない (Mac の入力欄で記号、Windows で Alt+Shift を出さない)",
+                                "description": "F13+Z (Parallels) = Ctrl+Opt+Cmd+Z送出。AHKで Tsuzuri が前面の時だけ Alt+Shift+Z (右側のタブを全部閉じる)。Tsuzuri かどうかは Mac 側から見分けにくい (bundleID は exe パスの MD5) ので AHK が exe 名で見る",
+                                "from": {
+                                    "key_code": "z",
+                                    "modifiers": { "optional": ["any"] }
+                                },
+                                "to": [
+                                    {
+                                        "key_code": "z",
+                                        "modifiers": ["left_control", "left_option", "left_command"]
+                                    }
+                                ],
+                                "type": "basic"
+                            },
+                            {
+                                "conditions": [
+                                    {
+                                        "name": "f13_pressed",
+                                        "type": "variable_if",
+                                        "value": 1
+                                    }
+                                ],
+                                "description": "F13+Z (Chrome・Parallels 以外) = 何もしない (Mac の入力欄で記号、Windows で Alt+Shift を出さない)",
                                 "from": {
                                     "key_code": "z",
                                     "modifiers": { "optional": ["any"] }

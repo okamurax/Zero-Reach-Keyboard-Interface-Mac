@@ -203,6 +203,7 @@ class Simulator:
         self.held = {}        # 物理キー -> _Held
         self.pending = []     # [(締め切り, manipulator)]
         self.output = []      # 出力した key_down: (key, frozenset(修飾キー))
+        self.hits = []        # key_down で当たったマニピュレーター (検査の網羅の計測用。動きには使わない)
 
     # --- 状態の見え方 ---
     def held_modifiers(self):
@@ -264,6 +265,7 @@ class Simulator:
             if u is None or not all(condition_match(c, self.env) for c in pm.conditions):
                 continue
             m, used = pm, u
+            self.hits.append(m)
             out_keys = self._run(m.to, used, hold=True)
             h = _Held(m, used, out_keys, self.now)
         if not m:

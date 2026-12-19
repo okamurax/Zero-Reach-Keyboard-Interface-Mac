@@ -8,7 +8,8 @@
 --   * hs.window.filter のサブスクリプションで再描画
 --   * 全イベントは scheduleRefresh で 200ms にまとめて主スレッド負荷を抑える
 --     (連射継続時も最長1秒で必ずflushするmax-wait付きdebounce)
---   * 8秒間隔のフォールバック refresh は filter が取りこぼす Adobe/Parallels 対策
+--   * filter が取りこぼす Adobe/Parallels 対策は 2 段: 1 秒間隔で CGWindowList の
+--     窓 ID 集合だけ比べる軽い検知 (AX を介さず数 ms) と、8 秒間隔の保険 refresh
 
 local M = {}
 
@@ -26,12 +27,12 @@ local ITEM_W       = 210   -- ボタン幅の最大値 (ウィンドウが少な
 local MIN_ITEM_W   = 60    -- ボタン幅の最小値 (圧縮の下限。アイコン+タイトル数文字が残る幅)
 local ITEM_GAP     = 4
 local ITEM_PAD     = 6
--- アイコン一辺。macOS のアプリアイコンは画像自体に約10%の透明余白を持つ
--- (1024px キャンバスに 824px の角丸) ため、見た目の絵柄はこの値より一回り小さい。
--- × を廃止したので「× と重ならない」制約は消えたが、上限は MIN_ITEM_W に縛られたまま。
--- 圧縮の下限幅ではタイトルの取り分が itemW - ICON_W - 12 = 16px しか残らず、
--- ここを大きくするとタイトルが完全に消える。上げるなら MIN_ITEM_W も一緒に上げること。
-local ICON_W       = 32
+-- アイコン一辺 = ボタンの高さ (バー高 - 上下 4px)。ボタンの上下縁いっぱいに置く。
+-- macOS のアプリアイコンは画像自体に約10%の透明余白を持つ (1024px キャンバスに
+-- 824px の角丸) ため、縁に接して見えることはなく、左右の余白もこの透明分で足りる。
+-- 圧縮の下限幅ではタイトルの取り分が itemW - ICON_W - 8 = 17px しか残らない。
+-- MIN_ITEM_W を下げるならタイトルが消えないか確認すること。
+local ICON_W       = BAR_H - 8
 -- 11 → 13 (ぼやけ対策, 2577ad4) → 12。ぼやけの主因はシステムフォント未指定と y 座標の
 -- 端数だったので、それらを直した後は 12 の方がむしろ輪郭が締まって見えた (実機確認)。
 local FONT_SIZE    = 12
@@ -111,17 +112,40 @@ local function scheduleRefresh()
     end)
 end
 
--- filter 取りこぼし対策のフォールバックポーリング (8秒間隔)
--- ディスプレイスリープ中は止める (寝てる画面に描画して AppKit エラーを吐くため)
-local POLL_INTERVAL = 8
-local pollingActive = false
+-- filter 取りこぼし対策 (Adobe / Parallels は windowFilter にイベントが来ない)。
+--
+-- 軽い変化検知 (1 秒間隔): hs.window._orderedwinids() は CGWindowList から画面上の
+-- 通常窓 (layer 0) の ID を返す。WindowServer への 1 回の問い合わせで、アプリごとの
+-- AX 往復 (refresh 1 回で 83 アプリ分 ≒ 50ms、詰まったアプリがいれば最大 1 秒ずつ待つ)
+-- を伴わず実測 4ms。窓の開閉・最小化・hide で ID 集合が変わった時だけ refresh を予約する。
+-- タイトル変更とディスプレイ間移動は ID が変わらないので拾えない。移動のうち F13 の
+-- 移動は init.lua が requestRefresh で知らせてくる。それ以外は下の 8 秒 poll に任せる。
+--
+-- 保険ポーリング (8 秒間隔): 無条件に refresh を予約する。
+-- どちらもディスプレイスリープ中は止める (寝てる画面に描画して AppKit エラーを吐くため)。
+local WATCH_INTERVAL = 1
+local POLL_INTERVAL  = 8
+local watchTimer
+local lastWinIdSig
+local function winIdSig()
+    local ids = hs.window._orderedwinids()
+    table.sort(ids)
+    return table.concat(ids, ",")
+end
 local function startPoll()
-    pollingActive = true
     if refreshTimer then return end
+    lastWinIdSig = winIdSig()
+    watchTimer = hs.timer.doEvery(WATCH_INTERVAL, function()
+        local sig = winIdSig()
+        if sig ~= lastWinIdSig then
+            lastWinIdSig = sig
+            scheduleRefresh()
+        end
+    end)
     refreshTimer = hs.timer.doEvery(POLL_INTERVAL, scheduleRefresh)
 end
 local function stopPoll()
-    pollingActive = false
+    if watchTimer then watchTimer:stop(); watchTimer = nil end
     if refreshTimer then refreshTimer:stop(); refreshTimer = nil end
 end
 
@@ -134,9 +158,13 @@ end
 --
 -- ディスプレイスリープ中はポーリングを意図的に止めており更新が無いのが正常なので、
 -- その間は nil (=判定不能) を返して監視側に見送らせる。
+-- 見送るのはディスプレイスリープ中だけ。ポーリングが止まっている理由がスリープでない
+-- (作り直しの start が途中で失敗した等) なら経過秒を返し、監視にもう一度作り直させる
+-- (以前は「ポーリング停止中」を全部スリープ扱いにしていて、作り直しに 1 回失敗すると永久に凍った)
 local lastRefreshAt = 0
+local displayAsleep = false
 function M.secondsSinceRefresh()
-    if not pollingActive then return nil end
+    if displayAsleep then return nil end
     return hs.timer.secondsSinceEpoch() - lastRefreshAt
 end
 
@@ -147,6 +175,13 @@ local function currentScreenSig()
     table.sort(ids)
     return table.concat(ids, ",")
 end
+
+-- 通知の小窓の字体。測定用 canvas の要素番号も兼ねる (ensureMeasureCanvas が同じ物を載せる)
+local TOAST_FONTS = {
+    meta  = { idx = 2, font = FONT_NAME, size = 11 },
+    title = { idx = 3, font = ".AppleSystemUIFontDemi", size = 13 },   -- システムの半太字
+    body  = { idx = 4, font = FONT_NAME, size = 13 },
+}
 
 -- テキスト幅の測定専用 canvas (表示しない)。
 -- minimumTextSize は canvas 要素のフォント属性を使って測るので、実際に描くのと
@@ -159,8 +194,71 @@ local function ensureMeasureCanvas()
     local c = hs.canvas.new({ x = 0, y = 0, w = 1, h = 1 })
     if not c then return nil end   -- 測れない環境では折り返し判定を諦めて1行に倒す
     c[1] = { type = "text", text = "", textFont = FONT_NAME, textSize = FONT_SIZE }
+    -- canvas の要素は 1 から詰めて入れないとエラーになるので、番号順に入れる
+    -- (pairs の順は決まっていないので使わない)
+    for _, f in ipairs({ TOAST_FONTS.meta, TOAST_FONTS.title, TOAST_FONTS.body }) do
+        assert(f.idx == #c + 1)
+        c[f.idx] = { type = "text", text = "", textFont = f.font, textSize = f.size }
+    end
     measureCanvas = c
     return measureCanvas
+end
+
+-- 右端の時計。2行で、どちらも右寄せ:
+--   08/2026年12月14日(月)   ← 先頭は令和の年 (西暦 - 2018) を2桁で
+--               09:05:30
+-- 窓ボタンの描き直し (renderBar) とは別に、毎秒この1要素の文字だけを書き換える。
+-- 秒が変わる瞬間に合わせるため、毎回次の秒の頭まで待つ (doEvery(1) だと
+-- 起動時の端数ずれがずっと残り、最大1秒近く遅れて見える)。
+-- 右寄せなので、数字ごとに幅が違っても右端は揺れない。
+-- 幅は長い方の1行目で測る (曜日は全角1文字なのでどの曜日でも同じ幅)。
+local CLOCK_SAMPLE = "00/2026年12月14日(月)"
+local WEEKDAYS = { "日", "月", "火", "水", "木", "金", "土" }
+local CLOCK_GAP    = 12   -- 窓ボタンとの間
+local clockTimer
+local clockSize   -- 幅は書式で決まるので1回だけ測る
+
+-- 通知の小窓 (Tsuzuri から notify.lua 経由で届く)。
+-- 各画面のタスクバーのすぐ上、右端に積む。新しい物が一番下 (タスクバーの真上) に出て、
+-- 古い物は上へ押し上げる。小窓には種類・題・本文を折り返して全部出す。
+-- 小窓を左クリックするとその1件が消える。右クリックで全部消える。
+-- 画面に収まらない分は出さず、下の物を消すと順に出てくる。全部の画面に同じ物を出す。
+-- 本文を含むのでメモリだけに持ち、ログにもファイルにも書かない (Hammerspoon の再読込で消える)。
+-- 見た目は macOS の通知 (ダークモード) に寄せる: 角の大きい暗い板に細い縁、
+-- 上に小さく種類と届いた時刻、その下に太めの題と本文。色の帯や枠の色付けはしない。
+local TOAST_W       = 340
+local TOAST_PAD_X   = 14
+local TOAST_PAD_Y   = 11
+local TOAST_HEAD_GAP = 3   -- 種類・時刻の行と題の間
+local TOAST_GAP     = 8    -- 小窓どうし、タスクバーとの間
+-- 本文は 10 行まで (超えた分は切れて見えない。全文は押すと前に出る Tsuzuri で読む)。
+-- 上限が無いと画面より高い 1 件で積むのが止まり、古い物も含めて小窓が 1 枚も出なくなる (右クリックで消すこともできない)
+local TOAST_BODY_MAX_LINES = 10
+local TOAST_MARGIN  = 0    -- タスクバーの右端 (= 最大化した窓の右端) との間。揃えて隙間なし
+local TOAST_RADIUS  = 14
+local NOTICE_MAX    = 100  -- これを超えたら古い物から捨てる (捨てたことだけログに残す)
+local TOAST_BG      = { red = 0.17, green = 0.17, blue = 0.18, alpha = 0.96 }
+local TOAST_EDGE    = { white = 1.0, alpha = 0.10 }
+local TOAST_META    = { white = 0.55 }
+local TOAST_TITLE   = { white = 0.95 }
+local TOAST_TEXT    = { white = 0.82 }
+local NOTICE_KIND  = { schedule = "予定", mail = "メール", mattermost = "Mattermost", claude = "Claude" }
+local notices = {}   -- 古い順。出すのは末尾 (一番新しい物)
+local noticeSeq = 0
+
+local function clockText(now)
+    local t = os.date("*t", math.floor(now))
+    return string.format("%02d/%04d年%02d月%02d日(%s)\n%02d:%02d:%02d",
+        t.year - 2018, t.year, t.month, t.day, WEEKDAYS[t.wday], t.hour, t.min, t.sec)
+end
+
+local function measureClock()
+    if clockSize then return clockSize end
+    local mc = ensureMeasureCanvas()
+    local size = mc and mc:minimumTextSize(1, CLOCK_SAMPLE)
+    -- minimumTextSize は約4pt の誤差がある (ドキュメント記載) ので、その分広げる
+    if size then clockSize = { w = math.ceil(size.w) + 4, h = size.h * 2 } end
+    return clockSize or { w = 160, h = (FONT_SIZE + 3) * 2 }
 end
 
 -- bundleID -> hs.image。成功時のみキャッシュする。
@@ -260,10 +358,12 @@ local function stripAppSegment(title, appName)
         local isAppName = (seg == appName)
             -- 段がアプリ名の一部 ("Adobe Bridge" ⊂ "Adobe Bridge 2026")
             or (#seg >= 4 and appName:sub(1, #seg) == seg)
-            -- 段がアプリ名+付加情報 ("Obsidian 1.13.7")。境界を空白に限って
-            -- "Google Chrome の使い方" のような本文を巻き込みにくくする。
+            -- 段がアプリ名+版番号 ("Obsidian 1.13.7")。付加情報を版番号らしい文字列に
+            -- 限る。「アプリ名 + 空白」で始まる段を全部落とすと、"Google Chrome の使い方"
+            -- のような本文の段や、" - " を持たない 1 段だけのタイトル
+            -- ("4K Video Downloader+ サブタイトル") まで丸ごと消える。
             or (#appName >= 4 and seg:sub(1, #appName) == appName
-                and seg:sub(#appName + 1, #appName + 1) == " ")
+                and seg:sub(#appName + 1):match("^ v?[%d%.]+$") ~= nil)
         if seg ~= "" and not isAppName then kept[#kept + 1] = seg end
         if not a then break end
         pos = b + 1
@@ -275,11 +375,15 @@ end
 local function labelFor(e)
     local appName = normalize(e.appName)
     local shown = APP_NAME_ALIAS[appName] or appName
-    local title = stripAppSegment(normalize(e.title), appName)
+    local raw = normalize(e.title)
+    local title = stripAppSegment(raw, appName)
     -- " - " 区切りを持たず "アプリ名 サブタイトル" と続くだけの窓 (4K Video Downloader+ 等)。
     -- 段に割れないので stripAppSegment では落ちない。先頭のアプリ名だけ削る。
-    if appName ~= "" and title:sub(1, #appName) == appName then
-        local rest = normalize(title:sub(#appName + 1))
+    -- 境界は空白に限る ("Google Chromeの使い方" を "の使い方" に欠けさせない)。
+    -- 元から段に割れるタイトルには適用しない (本文の段がアプリ名で始まる場合に欠けるため)。
+    if appName ~= "" and not raw:find(" - ", 1, true)
+        and title:sub(1, #appName + 1) == appName .. " " then
+        local rest = normalize(title:sub(#appName + 2))
         if rest ~= "" then title = rest end
     end
     -- 無題ウィンドウ、およびタイトルがアプリ名だけだった窓はアプリ名のみになる
@@ -412,8 +516,10 @@ local function renderBar(bar, wins)
     -- MIN_ITEM_W でも収まらない数のときのみ溢れ、溢れた分はログに出す。
     local n = #wins
     local itemW = ITEM_W
+    local clock = measureClock()
+    local rightReserve = clock.w + CLOCK_GAP   -- 右端の時計の分
     if n > 0 then
-        local avail = bar.w - 2 * ITEM_PAD - (n - 1) * ITEM_GAP
+        local avail = bar.w - 2 * ITEM_PAD - rightReserve - (n - 1) * ITEM_GAP
         itemW = math.max(MIN_ITEM_W, math.min(ITEM_W, math.floor(avail / n)))
     end
 
@@ -421,7 +527,7 @@ local function renderBar(bar, wins)
     local visible = {}
     local x0 = ITEM_PAD
     for _, e in ipairs(wins) do
-        if x0 + itemW > bar.w - ITEM_PAD then break end
+        if x0 + itemW > bar.w - ITEM_PAD - rightReserve then break end
         local title = labelFor(e)
         visible[#visible + 1] = {
             win = e.win,
@@ -486,7 +592,7 @@ local function renderBar(bar, wins)
             canvas[#canvas + 1] = {
                 type = "image",
                 image = v.icon,
-                frame = { x = x + 4, y = (BAR_H - ICON_W) / 2, w = ICON_W, h = ICON_W },
+                frame = { x = x, y = (BAR_H - ICON_W) / 2, w = ICON_W, h = ICON_W },
             }
         end
 
@@ -502,7 +608,7 @@ local function renderBar(bar, wins)
         -- 高さは measureCanvas の実測で切り替える。canvas には垂直センタリングが無く、
         -- 2行分の枠に1行のタイトルを入れると上寄せになってアイコンと揃わないため、
         -- 1行に収まるなら1行分の枠を使い、どちらの場合もバー高の中央へ置く。
-        local titleW = math.max(0, itemW - ICON_W - 12)
+        local titleW = math.max(0, itemW - ICON_W - 8)
         local mc = ensureMeasureCanvas()
         local size = mc and titleW > 0 and mc:minimumTextSize(1, title) or nil
         local lineH = (size and size.h) or (FONT_SIZE + 3)
@@ -519,7 +625,7 @@ local function renderBar(bar, wins)
             textSize = FONT_SIZE,
             textLineBreak = "charWrap",
             frame = {
-                x = x + 4 + ICON_W + 4,
+                x = x + ICON_W + 4,
                 y = math.floor((BAR_H - titleH) / 2),
                 w = titleW,
                 h = titleH,
@@ -540,7 +646,224 @@ local function renderBar(bar, wins)
 
         x = x + itemW + ITEM_GAP
     end
+
+    -- 時計。要素番号を覚えておき、毎秒の書き換えはそこだけ触る (renderBar は走らせない)
+    canvas[#canvas + 1] = {
+        id = "clock",
+        type = "text",
+        text = clockText(hs.timer.secondsSinceEpoch()),
+        textColor = TEXT_COLOR,
+        textFont = FONT_NAME,
+        textSize = FONT_SIZE,
+        textAlignment = "right",
+        frame = {
+            x = bar.w - ITEM_PAD - clock.w,
+            y = math.floor((BAR_H - clock.h) / 2),
+            w = clock.w,
+            h = clock.h,
+        },
+    }
+    bar.clockIdx = #canvas
     bar.lastSig = sig
+end
+
+-- 折り返した時の行数の見積もり。minimumTextSize は1行に並べた時の大きさしか返さないので、
+-- 段落ごとの幅を枠の幅で割る。charWrap は行末で1文字分余ることがあるので、枠を1文字分狭く見て、
+-- 測定の誤差 (約4pt) も足す。多めに見積もると小窓の下が少し空くだけで、少なく見積もると
+-- 最後の行が切れて読めなくなるので、多め側に倒す。
+local function wrappedLines(text, width, f)
+    if text == "" then return 0 end
+    local mc = ensureMeasureCanvas()
+    local usable = math.max(1, width - f.size)
+    local n = 0
+    -- 描画側は CR・CRLF・U+2028/2029/0085 でも改行するので、見積もりでも同じ所で段落を切る (表示する文字は変えない)
+    text = text:gsub("\r\n", "\n"):gsub("[\r]", "\n")
+        :gsub("\226\128\168", "\n"):gsub("\226\128\169", "\n"):gsub("\194\133", "\n")
+    for para in (text .. "\n"):gmatch("(.-)\n") do
+        local size = mc and mc:minimumTextSize(f.idx, para == "" and " " or para)
+        local w = size and size.w or (#para * f.size)
+        n = n + math.max(1, math.ceil((w + 4) / usable))
+    end
+    return n
+end
+
+-- 字体ごとの1行の高さ (1回だけ測る)
+local lineHeights = {}
+local function lineHeight(f)
+    if not lineHeights[f] then
+        local mc = ensureMeasureCanvas()
+        local size = mc and mc:minimumTextSize(f.idx, "あ")
+        lineHeights[f] = size and math.ceil(size.h) or (f.size + 4)
+    end
+    return lineHeights[f]
+end
+
+local function deleteToasts(bar)
+    if bar.toastCanvas then bar.toastCanvas:delete(); bar.toastCanvas = nil end
+    bar.toasts = {}
+    bar.toastSig = nil
+end
+
+local dismissNotice, clearNotices   -- 小窓のクリックから呼ぶ (下で定義)
+
+-- 1画面分の小窓を描く。小窓をまとめて1枚の canvas に載せ、その canvas は積んだ高さぶんだけにする
+-- (余白まで覆うと、その下の窓がクリックできなくなるため)。
+local function renderToasts(bar)
+    local sigParts = { bar.x, bar.y, bar.w, bar.topY }
+    for _, n in ipairs(notices) do sigParts[#sigParts + 1] = n.seq end
+    local sig = table.concat(sigParts, "|")
+    if bar.toastSig == sig then return end
+
+    if #notices == 0 then deleteToasts(bar); bar.toastSig = sig; return end
+
+    local F = TOAST_FONTS
+    local metaH, titleH, bodyH = lineHeight(F.meta), lineHeight(F.title), lineHeight(F.body)
+    local textW = TOAST_W - 2 * TOAST_PAD_X
+    local avail = bar.y - TOAST_GAP - bar.topY   -- タスクバーの上から画面の上端まで
+
+    -- 新しい物から順に、収まるだけ下から積む
+    local cards, total = {}, 0
+    for i = #notices, 1, -1 do
+        local n = notices[i]
+        local titleLines = wrappedLines(n.title, textW, F.title)
+        local bodyLines = math.min(wrappedLines(n.text, textW, F.body), TOAST_BODY_MAX_LINES)
+        local h = TOAST_PAD_Y + metaH + TOAST_HEAD_GAP + titleH * titleLines + bodyH * bodyLines + TOAST_PAD_Y
+        local need = total + h + (#cards > 0 and TOAST_GAP or 0)
+        if need > avail then break end
+        cards[#cards + 1] = { n = n, h = h, titleLines = titleLines, bodyLines = bodyLines }
+        total = need
+    end
+    if #cards == 0 then deleteToasts(bar); bar.toastSig = sig; return end
+
+    local frame = {
+        x = bar.x + bar.w - TOAST_MARGIN - TOAST_W,
+        y = bar.y - TOAST_GAP - total,
+        w = TOAST_W,
+        h = total,
+    }
+    local c = bar.toastCanvas
+    if not c then
+        c = hs.canvas.new(frame)
+        c:level(hs.canvas.windowLevels.dock - 1)
+        c:behavior({ "canJoinAllSpaces", "stationary" })
+        c:clickActivating(false)
+        c:mouseCallback(function(_, msg, _, _, y)
+            if msg ~= "mouseDown" then return end
+            local ok, err = pcall(function()
+                if hs.eventtap.checkMouseButtons().right then clearNotices(); return end
+                for _, t in ipairs(bar.toasts or {}) do
+                    if y >= t.y1 and y <= t.y2 then dismissNotice(t.seq); return end
+                end
+            end)
+            if not ok then hs.printf("[taskbar] toast click failed: %s", err) end
+        end)
+        c:canvasMouseEvents(true, false, false, false)
+        bar.toastCanvas = c
+    else
+        c:frame(frame)
+    end
+
+    c:replaceElements()
+    bar.toasts = {}
+    -- canvas の中の y は上が 0。一番新しい物 (cards[1]) を一番下に置く
+    local function text(str, color, f, frame, align)
+        c[#c + 1] = {
+            id = "toast",
+            type = "text",
+            text = str,
+            textColor = color,
+            textFont = f.font,
+            textSize = f.size,
+            textLineBreak = "charWrap",
+            textAlignment = align or "left",
+            frame = frame,
+        }
+    end
+    local y = total
+    for i, card in ipairs(cards) do
+        if i > 1 then y = y - TOAST_GAP end
+        y = y - card.h
+        local n = card.n
+        c[#c + 1] = {
+            id = "toast",
+            type = "rectangle",
+            action = "strokeAndFill",
+            fillColor = TOAST_BG,
+            strokeColor = TOAST_EDGE,
+            strokeWidth = 1,
+            roundedRectRadii = { xRadius = TOAST_RADIUS, yRadius = TOAST_RADIUS },
+            frame = { x = 0.5, y = y + 0.5, w = TOAST_W - 1, h = card.h - 1 },   -- 縁が切れないよう半画素内へ
+        }
+        local x, ty = TOAST_PAD_X, y + TOAST_PAD_Y
+        text(NOTICE_KIND[n.kind] or n.kind, TOAST_META, F.meta, { x = x, y = ty, w = textW, h = metaH })
+        text(n.at, TOAST_META, F.meta, { x = x, y = ty, w = textW, h = metaH }, "right")
+        ty = ty + metaH + TOAST_HEAD_GAP
+        text(n.title, TOAST_TITLE, F.title, { x = x, y = ty, w = textW, h = titleH * card.titleLines })
+        ty = ty + titleH * card.titleLines
+        if card.bodyLines > 0 then
+            text(n.text, TOAST_TEXT, F.body, { x = x, y = ty, w = textW, h = bodyH * card.bodyLines })
+        end
+        bar.toasts[#bar.toasts + 1] = { seq = n.seq, y1 = y, y2 = y + card.h }
+    end
+    c:show()
+    bar.toastSig = sig
+end
+
+local function renderAllToasts()
+    for _, bar in pairs(bars) do renderToasts(bar) end
+end
+
+-- n = { kind = "schedule|mail|mattermost|claude", title = 文字列, text = 文字列, onClick = 関数 (無くてもよい) }
+-- onClick は小窓を左クリックした時に、小窓を消す前に呼ぶ (右クリックの全消しでは呼ばない)
+function M.pushNotice(n)
+    noticeSeq = noticeSeq + 1
+    notices[#notices + 1] = {
+        seq = noticeSeq, kind = n.kind, title = n.title, text = n.text, onClick = n.onClick,
+        at = os.date("%H:%M", math.floor(hs.timer.secondsSinceEpoch())),   -- 届いた時刻
+    }
+    if #notices > NOTICE_MAX then
+        table.remove(notices, 1)
+        hs.printf("[taskbar] more than %d notices; dropped the oldest", NOTICE_MAX)
+    end
+    renderAllToasts()
+end
+
+dismissNotice = function(seq)
+    for i, n in ipairs(notices) do
+        if n.seq == seq then
+            table.remove(notices, i)
+            if n.onClick then
+                local ok, err = pcall(n.onClick)
+                if not ok then hs.printf("[taskbar] notice click failed: %s", err) end
+            end
+            break
+        end
+    end
+    renderAllToasts()
+end
+
+clearNotices = function()
+    notices = {}
+    renderAllToasts()
+end
+
+local function tickClock()
+    local now = hs.timer.secondsSinceEpoch()
+    -- 次の予約を先にする。描画の途中でエラーになっても時計が止まらない
+    clockTimer = hs.timer.doAfter(1 - now % 1 + 0.01, tickClock)
+    local text = clockText(now)
+    for _, bar in pairs(bars) do
+        if bar.clockIdx then bar.canvas[bar.clockIdx].text = text end
+    end
+end
+
+local function stopClock()
+    if clockTimer then clockTimer:stop(); clockTimer = nil end
+end
+
+local function startClock()
+    stopClock()
+    tickClock()
 end
 
 -- バーを必要なら作成、不要なら破棄、全部renderする
@@ -561,6 +884,7 @@ refresh = function()
     for id, bar in pairs(bars) do
         if not liveScreens[id] then
             bar.canvas:delete()
+            deleteToasts(bar)
             bars[id] = nil
         end
     end
@@ -650,7 +974,10 @@ refresh = function()
             bar.w = barW
         end
 
+        -- 小窓の置き場所 (画面座標)。x/y はタスクバーの見えている部分の左上、topY は画面の使える上端
+        bar.x, bar.y, bar.topY = barX, barY, vis.y
         renderBar(bar, g.wins)
+        renderToasts(bar)
     end
 
     -- 完走した時だけ更新する (途中で AX 例外等が出たら進めない = 監視側が検知する)
@@ -666,19 +993,20 @@ function M.start()
     windowFilter = hs.window.filter.new(nil)
     -- すべてのイベントは scheduleRefresh 経由で 200ms にまとめる
     -- windowMoved は購読しない (タスクバーは位置を表示しないので不要)。
-    -- ディスプレイ間移動は 8秒 poll または以後の focus/title イベントで拾える。
+    -- windowFocused / windowUnfocused も購読しない: バーはフォーカスを表示しない
+    -- (並びも固定) ので描画結果が変わらず、フォーカスのたびに AX 列挙だけが走っていた。
+    -- ディスプレイ間移動は 8秒 poll で拾う。
     windowFilter:subscribe({
         hs.window.filter.windowCreated,
         hs.window.filter.windowDestroyed,
-        hs.window.filter.windowFocused,
-        hs.window.filter.windowUnfocused,
         hs.window.filter.windowMinimized,
         hs.window.filter.windowUnminimized,
         hs.window.filter.windowTitleChanged,
     }, scheduleRefresh)
 
-    -- filter が取りこぼす環境(Adobe / Parallels)向けの保険ポーリング
+    -- filter が取りこぼす環境(Adobe / Parallels)向けの軽い変化検知 + 保険ポーリング
     startPoll()
+    startClock()
 
     -- ディスプレイ構成変更で全部作り直し
     -- Tahoe は Stage Manager/sleep復帰/カラープロファイル変更で誤発火しやすいので
@@ -689,6 +1017,7 @@ function M.start()
             lastScreenSig = sig
             for id, bar in pairs(bars) do
                 bar.canvas:delete()
+                deleteToasts(bar)
                 bars[id] = nil
             end
         end
@@ -708,13 +1037,17 @@ function M.start()
     -- window/app イベント由来の更新は止めない: 起床イベントを取りこぼしても
     -- イベント駆動の更新で動き続けられるようにするため (全部止めると復旧手段が無くなる)。
     -- systemDidWake も起床扱いにする: screensDidWake を取りこぼすとポーリングが止まったままになり、
-    -- しかも pollingActive=false のため watchdog も見送ってしまうので。
+    -- しかもスリープ中の印が残って watchdog も見送ってしまうので。
     M._caffeinateWatcher = hs.caffeinate.watcher.new(function(eventType)
         if eventType == hs.caffeinate.watcher.screensDidSleep then
+            displayAsleep = true
             stopPoll()
+            stopClock()   -- 寝ている画面へ毎秒描かない (ポーリングと同じ理由)
         elseif eventType == hs.caffeinate.watcher.screensDidWake
             or eventType == hs.caffeinate.watcher.systemDidWake then
+            displayAsleep = false
             startPoll()
+            startClock()
             scheduleRefresh()
         end
     end):start()
@@ -725,8 +1058,17 @@ function M.start()
     scheduleRefresh()
 end
 
+-- 外から再描画を頼む口 (init.lua の moveToDisplay が窓を別ディスプレイへ動かした後に呼ぶ)。
+-- ディスプレイ間移動は windowFilter にも軽い検知にも見えず、これが無いと 8 秒 poll 待ちになる。
+-- Hammerspoon には CGWindowList の座標を返す Lua 関数が無い (_orderedwinids は ID のみ) ので、
+-- 座標の変化を自前で見張る代わりに、動かした側が知らせる。
+function M.requestRefresh()
+    scheduleRefresh()
+end
+
 function M.stop()
     stopPoll()
+    stopClock()
     if refreshDebounce then refreshDebounce:stop(); refreshDebounce = nil end
     if windowFilter then windowFilter:unsubscribeAll(); windowFilter = nil end
     if M._screenWatcher then M._screenWatcher:stop(); M._screenWatcher = nil end
@@ -734,6 +1076,7 @@ function M.stop()
     if M._caffeinateWatcher then M._caffeinateWatcher:stop(); M._caffeinateWatcher = nil end
     for id, bar in pairs(bars) do
         bar.canvas:delete()
+        deleteToasts(bar)
         bars[id] = nil
     end
     if measureCanvas then measureCanvas:delete(); measureCanvas = nil end

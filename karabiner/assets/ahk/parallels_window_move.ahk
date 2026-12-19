@@ -11,6 +11,7 @@
 ;   Ctrl+Alt+Win+U = 前タブ (F13+A / Explorer=Ctrl+Shift+Tab、他=Ctrl+PageUp)
 ;   Ctrl+Alt+Win+O = 次タブ (F13+S / Explorer=Ctrl+Tab、他=Ctrl+PageDown)
 ;   Ctrl+Alt+Win+H = Alt+Left  (F13+Q / Explorer/ブラウザ戻る)
+;   Ctrl+Alt+Win+Z = Alt+Shift+Z (F13+Z / Tsuzuri のブラウザで右側のタブを全部閉じる。Tsuzuri 以外では何もしない)
 ;   (Mac 側の Ctrl+Opt+Cmd が Parallels で Ctrl+Alt+Win になる)
 ; ※ 最小化は扱わない。AHK の WinMinimize は Parallels Coherence では macOS 側で「非表示」扱いとなり
 ;    Hammerspoon 自作タスクバーから消えるため。
@@ -29,6 +30,7 @@
 ^!#u::SwitchTabPrev()   ; F13+A
 ^!#o::SwitchTabNext()   ; F13+S
 ^!#h::Send("!{Left}")   ; F13+Q (戻る)
+^!#z::CloseTabsToRight() ; F13+Z
 
 ; IME OFF。キー送出 (ひらがな→半角/全角トグル) だと変換中はキーが変換操作として
 ; 食われて OFF にならないため、IME 窓へ WM_IME_CONTROL(0x283) / IMC_SETOPENSTATUS(0x006) / 0
@@ -58,6 +60,12 @@ SwitchTabPrev() {
         Send("^+{Tab}")
     else
         Send("^{PgUp}")
+}
+
+; Alt+Shift+Z の意味はアプリごとに違うので、Tsuzuri (Chrome 拡張と同じキーで受ける) にだけ送る
+CloseTabsToRight() {
+    if WinActive("ahk_exe Tsuzuri.exe")
+        Send("!+z")
 }
 
 SwitchTabNext() {

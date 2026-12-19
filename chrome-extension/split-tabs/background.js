@@ -11,5 +11,10 @@ chrome.commands.onCommand.addListener(async (command) => {
     }
     const [right] = await chrome.tabs.query({ windowId: tab.windowId, index: tab.index + 1 });
     if (!right) return;
-    await chrome.tabs.createSplit([tab.id, right.id]);
+    // 隣が別のグループ・ピン留め・既に分割中などで断られた時は何もしない (拒否を投げっぱなしにしない)
+    try {
+        await chrome.tabs.createSplit([tab.id, right.id]);
+    } catch {
+        // 何もしない
+    }
 });

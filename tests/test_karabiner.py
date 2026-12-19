@@ -87,6 +87,12 @@ class Behaviour(unittest.TestCase):
         for app in [ks.FINDER, ks.PARALLELS_WINAPP]:
             self.assertEqual(run(app, steps=[lambda s: press(s, EISUU, "v")]), ["vk_none"], app)
 
+    def test_f13_z_chrome_and_parallels(self):
+        # Parallels は AHK へのトンネル (Tsuzuri だけ Alt+Shift+Z にするのは AHK 側)
+        self.assertEqual(run(ks.CHROME, steps=[lambda s: press(s, EISUU, "z")]), ["⌥⇧z"])
+        self.assertEqual(run(ks.PARALLELS_WINAPP, steps=[lambda s: press(s, EISUU, "z")]), ["⌃⌥⌘z"])
+        self.assertEqual(run(ks.FINDER, steps=[lambda s: press(s, EISUU, "z")]), ["vk_none"])
+
     def test_ro_key(self):
         self.assertEqual(run(steps=[lambda s: press(s, RO)]), ["international1"])
         self.assertEqual(run(ks.PARALLELS_WINAPP, steps=[lambda s: press(s, RO)]), ["⇧international1"])

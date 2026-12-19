@@ -52,7 +52,9 @@ function isTrigger(e) {
 function linkUrlOf(a) {
     const href = typeof a.href === "string" ? a.href : a.href?.baseVal;
     if (!href) return null;
-    const url = new URL(href, a.ownerDocument.baseURI).href;
+    let url;
+    // 壊れた href (http://[ など) は開けないリンクとして扱い、その下のリンクを探し続ける
+    try { url = new URL(href, a.ownerDocument.baseURI).href; } catch { return null; }
     return /^(https?|file|ftp):/.test(url) ? url : null;
 }
 

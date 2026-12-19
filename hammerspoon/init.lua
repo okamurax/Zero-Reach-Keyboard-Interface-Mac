@@ -20,7 +20,14 @@ hs.urlevent.bind("reload", function() hs.reload() end)
 
 -- 画面下に貼り付くWin風タスクバー (ディスプレイ別)
 local taskbar = require("taskbar")
-taskbar.start()
+-- start の中の例外 (起動直後に画面の一覧が取れない等) で、後ろのホットキー等の登録まで止めない。
+-- 止まったタスクバーは下の監視 (taskbarWatchdog) が作り直す
+local tbOk, tbErr = pcall(taskbar.start)
+if not tbOk then hs.printf("[taskbar] start failed; watchdog will retry: %s", tbErr) end
+
+-- Tsuzuri (Windows の VM) からの通知を受けて、タスクバーの上に小窓で積む
+local notify = require("notify")
+notify.start(taskbar.pushNotice)
 
 -- 前面ウィンドウを取得。標準の AXWindow が無い場合 (Adobe Bridge等) は
 -- トップレベルの AXLayoutArea にフォールバック
@@ -119,6 +126,8 @@ local function moveToDisplay(role, dockw)
         end
     end
     setTargetFrame(target, kind, x, y, w, h)
+    -- 別ディスプレイへ移った窓をタスクバーに移す (移動はイベントで拾えないため)
+    taskbar.requestRefresh()
 end
 
 -- 1200x750 固定サイズ。位置は変えない
@@ -342,5 +351,6 @@ hs.shutdownCallback = function()
         for _, hk in ipairs(triggerHotkeys) do hk:delete() end
         triggerHotkeys = nil
     end
+    notify.stop()
     taskbar.stop()
 end

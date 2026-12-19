@@ -24,7 +24,10 @@ func renameInPlace(_ src: URL, to name: String) -> RenameOutcome {
     let dst = src.deletingLastPathComponent().appendingPathComponent(name)
     var result = renamex_np(src.path, dst.path, UInt32(RENAME_EXCL))
     var err = errno
-    if result != 0 && err == EEXIST && isSameFile(src, dst) {
+    // 置き換えを許すのは、同じ名前の書き方違い (大文字小文字・濁点の合成/分解) で同じファイルを指す時だけ。
+    // ハードリンクの別名も同じファイルを指すが、そこへの rename(2) は何もせず成功するので「変えた」と嘘になる
+    let sameNameSpelling = name.compare(src.lastPathComponent, options: [.caseInsensitive]) == .orderedSame
+    if result != 0 && err == EEXIST && sameNameSpelling && isSameFile(src, dst) {
         result = renamex_np(src.path, dst.path, 0)
         err = errno
     }

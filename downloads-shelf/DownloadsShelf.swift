@@ -1,21 +1,28 @@
-// ~/Downloads と Dropbox のカメラアップロードをサムネイルで並べ、他アプリへドラッグで渡すための置き場。
+// ~/Downloads と Dropbox のカメラアップロードをサムネイルで並べ、横の 2 つのファイラーへ振り分けるための置き場。
 // 2つのフォルダは区別せず1つの一覧にまとめる (箱の正規表現もファイル名だけに当てる)。
 // Finder の窓状態 (ツールバー/サイドバー非表示) は次に開く Finder 窓へ引き継がれるため、
 // 見た目を Finder と切り離す目的で専用アプリにしている。
 // - 新しい順 (追加日) に並べ、フォルダの変更を監視して自動更新する
-// - ドラッグは file URL を渡す。外へのドラッグは常にコピー (Finder 窓へ落としても移動にならず、Dock のゴミ箱へ落としても消えない)
+// - ドラッグでは何も持ち出さない (思わぬ所へ落としてコピーしてしまう事故を防ぐ)。コピー・移動は各列の下のボタンだけ
 // - ダブルクリックで既定アプリで開く。Esc / 閉じるボタンでアプリごと隠す
 // - 窓の左の列: 上半分は Claude Code などを動かすターミナル (TerminalPane)、下半分は選んだファイルのプレビュー
+//   (シェルフかファイラーの、最後に選んだ方)
+//   その右 (シェルフの左) にファイラーが 2 つ (FilerPane.swift)
+// - 列 (左の列・左ファイラー・右ファイラー・シェルフ) の仕切りは左右に動かせ、位置は UserDefaults に残す。
+//   窓の大きさを変えた時はシェルフが伸び縮みする。2 つのファイラーの間の仕切りをダブルクリックすると右の幅を左に揃える
 //   (動画は MovieCutter の切り出し画面。クリックしてから外をクリックするまで ← → ↑ ↓ / Space はそちらが受ける)
 // - 名前の下にファイルサイズ (Finder と同じ表記)
 // - 名前は文字単位で折り返す (サムネイル 3 行・リスト 2 行まで)。それでも入らない長い名前だけ真ん中を … で詰め、
 //   ホバーでフルネームを出す
-// - タイトルバー右端の「ゴミ箱に入れる」で、選択中のファイルをゴミ箱へ移す (選択が無い時は押せない)
+// - 下の操作欄: 左端「← コピー」「← 移動」で左のファイラーへ、右端「コピー →」「移動 →」で右のファイラーへ送る。
+//   真ん中の「削除」で選択中をゴミ箱へ (選択が無い時は押せない)
 //   以前は一覧の先頭にゴミ箱セルを置いてドラッグで落とす方式だったが、同じ窓内のドロップが安定せず
 //   (Esc 取り消しでも消える・ハイライトが一瞬で消える等) 撤去した
 // - 英数+E (Karabiner が ⌃⌥⌘F16 を送る) を自前の Carbon ホットキーで受ける。普通の窓なので他の窓の後ろにも回る
 //   - 手前にある → 隠す / 後ろにある → 手前に出す (位置はそのまま)
-//   - 隠れている → 一番右の画面の右端 (幅は左の列 6 列分・シェルフ 4 列分・自作タスクバーを除いた全高) に置いてから出す
+//   - 隠れている → そのまま出す。起動して初めて出す時だけ、前回の窓の位置・大きさに置いてから出す
+//     (記録が無いか今の画面に掛からなければ、一番右の画面の右端。幅は左の列 6 列分・ファイラー 2 つ・シェルフ 4 列分、
+//     高さは自作タスクバーを除いた全高)。位置・大きさは動かすたびに UserDefaults に残す
 //   以前は Hammerspoon が unhide → 窓の出現をポーリング → setFrame していたが、古い位置に一瞬出てから
 //   飛ぶうえに遅かったため、配置してから表示するまでをアプリ内で一度に行う
 // - 起動は Hammerspoon が起動時に裏で行う (常駐)。起動直後は窓を出さない
@@ -28,8 +35,9 @@
 //   - 箱ごとにサムネイル / リスト表示を切り替えられる (見出しの右のボタン)
 //   - 見出しをクリックで開閉、上下にドラッグで並べ替え (入力欄・ボタン以外の部分)
 // - 配色は Mattermost のサイドバー (既定テーマ Denim、背景はより濃く) に寄せている。ライト/ダークに関係なく固定
-// - 選択が 1 つの時、Enter かタイトルバーの「名前を変更」で名前を変える (手順は RenameFile.swift の説明)
-// ゴミ箱へ移す・名前の変更以外のファイル操作は持たない (Finder に任せる)。
+// - 選択が 1 つの時、Enter か下の「名前を変更」で名前を変える (手順は RenameFile.swift の説明)
+// - 左の列とシェルフの間はファイラー 2 つ (FilerPane.swift)。左は右へ、右は左へ、下のボタンでコピー・移動する
+// ゴミ箱へ移す・名前の変更・コピー/移動以外のファイル操作は持たない (Finder に任せる)。
 
 import AppKit
 import Carbon.HIToolbox
@@ -173,35 +181,7 @@ final class ShelfItem: NSCollectionViewItem {
     }
 }
 
-// 箱の設定。id は選択の持ち越しと見出しからの操作を、並びが変わっても取り違えないため
-struct Box: Codable {
-    var id = UUID()
-    var filter: String
-    var open = true
-    var list = false   // true でリスト表示
-    var byName = false     // 並び: true で名前順、false で追加日順
-    var ascending = false  // true で昇順 (名前は A→Z、日付は古い順)
-
-    // ファイル名に対する正規表現 (部分一致)。書き方が誤っていれば nil で、その箱には何も出さない
-    var regex: NSRegularExpression? { try? NSRegularExpression(pattern: filter, options: [.caseInsensitive]) }
-
-    // 受け取る urls は新しい順。それを箱の並びに並べ直して返す
-    func filtered(_ urls: [URL]) -> [URL] {
-        guard let regex else { return [] }
-        var hits = urls.filter {
-            let name = $0.lastPathComponent
-            return regex.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
-        }
-        if byName {
-            // Finder と同じ比較 (数字は数として、大文字小文字・全角半角は区別しない)
-            hits.sort { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-            if !ascending { hits.reverse() }
-        } else if ascending {
-            hits.reverse()
-        }
-        return hits
-    }
-}
+// 箱の設定 (struct Box) は画面に依存しないので ShelfLogic.swift にある
 
 // リスト表示の 1 行: アイコン・名前・サイズ
 final class ShelfListItem: NSCollectionViewItem {
@@ -429,7 +409,7 @@ final class BoxHeader: NSView, NSCollectionViewElement, NSTextFieldDelegate {
     }
 }
 
-// - アイテム上: ダブルクリックで開く。1回目のクリックは通常どおり選択・ドラッグに回す
+// - アイテム上: ダブルクリックで開く。1回目のクリックは通常どおり選択に回す (アイテムのドラッグは持ち出さない)
 // - アイテム外の余白: 標準どおり (クリックで選択解除・ドラッグで範囲選択)
 final class ShelfCollectionView: NSCollectionView {
     var onOpen: ((IndexPath) -> Void)?
@@ -443,6 +423,23 @@ final class ShelfCollectionView: NSCollectionView {
         if event.clickCount == 2, let ip = indexPathForItem(at: convert(event.locationInWindow, from: nil)) {
             onOpen?(ip)
             return
+        }
+        super.mouseDown(with: event)
+    }
+}
+
+// 列を並べる分割ビュー (左の列・左ファイラー・右ファイラー・シェルフ)。仕切りは細い線で、ダブルクリックを知らせる
+final class ColumnSplitView: NSSplitView {
+    var onDoubleClickDivider: ((Int) -> Void)?
+    override var dividerColor: NSColor { NSColor.white.withAlphaComponent(0.15) }
+    // 仕切りの上のクリックはここに来る (掴める幅は AppDelegate の effectiveRect で左右 3px 広げている)
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            let x = convert(event.locationInWindow, from: nil).x
+            if let i = arrangedSubviews.dropLast().indices.first(where: { abs(x - arrangedSubviews[$0].frame.maxX - dividerThickness / 2) <= 4 }) {
+                onDoubleClickDivider?(i)
+                return
+            }
         }
         super.mouseDown(with: event)
     }
@@ -466,16 +463,18 @@ let leftWidth = 6 * (thumbSize.width + 16) + 5 * 4 + 12
 // - ~/Downloads でログインシェル (zsh -l -i) を起動し、すぐに claude を動かす。PATH 等は .zprofile / .zshrc のとおり
 //   claude を終えると普通のシェルになる (exec で同じ場所のログインシェルに替わる)
 // - claude には Tsuzuri と同じく、起動時に「ここがどこか」の指示 (--append-system-prompt-file) を、話しかけるたびに
-//   「今の状態」(プレビュー中のファイルのパス) をフック (UserPromptSubmit) で渡す。ファイルは ClaudeContext を参照
+//   「今の状態」(プレビュー中のファイル、シェルフ・左右のファイラーで選んでいる物、ファイラーが開いているフォルダと送り先、
+//   ブックマーク) をフック (UserPromptSubmit) で渡す。ファイルは ClaudeContext を参照
 // - 窓を隠しても動き続ける。シェルが終わったら、次にキーを押した時に起動し直す (また claude から)
 // - キー: Karabiner で物理 Ctrl が Cmd になっているので、Windows Terminal と同じ感覚になるよう Cmd を読み替える
 //   - Cmd+C: 選んでいればコピー、選んでいなければ中断 (^C)。Cmd+V: 貼り付け (画像だけなら ^V を送り Claude Code が自分で読む)
 //   - ほかの Cmd+英字は Ctrl+英字として送る。Cmd+Backspace は直前の 1 単語を消す (^W)
 //   - Shift+Enter は改行 (ESC CR。Claude Code の /terminal-setup が VS Code に設定するのと同じ)
-// - シェルフや Finder からファイルを落とすと、そのパスを貼り付ける (Claude Code に画像や資料を渡せる)
+// - Finder などからファイルを落とすと、そのパスを貼り付ける (Claude Code に画像や資料を渡せる。シェルフ・ファイラーからはドラッグできない)
 // - 端末の中のリンクは既定のブラウザで開く。ページ自体はよそへ移動させない
 // claude に渡すファイル。~/Library/Application Support/local.zero-reach.downloads-shelf/ に置く。
-// 指示と設定 (フック) は起動のたびに書き直し、今の状態はプレビューが変わるたびに書き直す (フックは cat するだけ)
+// 指示と設定 (フック) は起動のたびに書き直し、今の状態は選択・プレビュー・ファイラーのフォルダが変わるたびに
+// 書き直す (フックは cat するだけ。中身は AppDelegate.writeClaudeState)
 enum ClaudeContext {
     static let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("local.zero-reach.downloads-shelf")
@@ -484,7 +483,7 @@ enum ClaudeContext {
     static let state = dir.appendingPathComponent("state.md")
 
     // シェルの引用符で囲む
-    static func quote(_ path: String) -> String { "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+    static func quote(_ path: String) -> String { shellQuote(path) }
 
     // claude の起動コマンド (シェルの -c に渡す)
     static var command: String {
@@ -493,16 +492,27 @@ enum ClaudeContext {
 
     static func prepare() {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let folders = folderURLs.map { "  - " + $0.path }.joined(separator: "\n")
+        let folders = folderURLs.map { "    - " + $0.path }.joined(separator: "\n")
         let text = """
             # DownloadsShelf のターミナル
-            あなた (Claude Code) は、利用者が自作した Mac アプリ DownloadsShelf の窓の左上にあるターミナルで動いている。
-            - DownloadsShelf は、次のフォルダのファイルをサムネイルで並べる置き場 (2つのフォルダは区別せず1つの一覧)。作業フォルダは ~/Downloads
+            あなた (Claude Code) は、利用者が自作した Mac アプリ DownloadsShelf の窓の左上にあるターミナルで動いている。作業フォルダは ~/Downloads
+            窓の列は左から次のとおり。
+            - 左の列: 上がこのターミナル、下がプレビュー欄 (シェルフかファイラーで選んだファイル 1 つの中身を表示)
+            - 左のファイラー・右のファイラー: それぞれフォルダを 1 つ開いて中身を出す。上にブックマーク (左右共通)。
+              下のボタンで、選んだ物を相手のファイラーへコピー・移動 (左は右へ、右は左へ)、名前を変更、削除 (ゴミ箱) できる
+            - シェルフ (一番右): 次のフォルダのファイルをサムネイルで並べる (区別せず 1 つの一覧)。
+              下のボタンで、選んだ物を左か右のファイラーへコピー・移動、名前を変更、削除できる
             \(folders)
-            - 窓の左下はプレビュー欄。利用者がシェルフで選んだファイル 1 つの中身を表示している
-            - 話しかけられるたびに「DownloadsShelf の今の状態」が添えられ、プレビュー中のファイルのフルパスが書いてある
-            - 利用者が「これ」「このファイル」「プレビューの」などと言ったら、そのファイルのこと。話がそのファイルに関係なければ触れなくてよい
-            - ファイルをこのターミナルに落とすと、そのパスが貼り付けられる
+            - ファイラーの「送り先」は、受け取る側のファイラーで 1 つだけ選んでいるフォルダ。無ければそのファイラーが開いているフォルダ
+
+            話しかけられるたびに「DownloadsShelf の今の状態」が添えられる (プレビュー中のファイル、シェルフ・左右のファイラーで選んでいる物、
+            左右のファイラーが開いているフォルダと送り先、ブックマーク。どれもフルパス)。
+            - 利用者が「これ」「このファイル」「プレビューの」などと言ったら、プレビュー中のファイルのこと
+            - 「左 (右) で選んでるの」「左 (右) のフォルダ」「シェルフで選んでるの」などは、状態に書かれた物のこと
+            - 話がそれらに関係なければ触れなくてよい
+            - 状態は話しかけた時点のもの。シェルフはフォルダを監視しているが、ファイラーはしていないので、
+              あなたが動かしたファイルは利用者が開き直すまでファイラーの画面に出ないことがある
+            - Finder などからファイルをこのターミナルに落とすと、そのパスが貼り付けられる (シェルフ・ファイラーからはドラッグできない)
             - ファイルを消す・移す・上書きする前は、利用者に確かめる (ダウンロードしたものは原本しか無いことが多い)
 
             """
@@ -511,16 +521,7 @@ enum ClaudeContext {
         try? JSONSerialization.data(withJSONObject: hook, options: [.prettyPrinted, .withoutEscapingSlashes]).write(to: settings, options: .atomic)
     }
 
-    static func write(preview url: URL?) {
-        var text = "# DownloadsShelf の今の状態 (話しかけた時点)\n"
-        if let url {
-            let v = try? url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
-            let size = v?.isDirectory == true ? "フォルダ"
-                : v?.fileSize.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? "?"
-            text += "プレビュー中のファイル: \(url.path) (\(size))\n"
-        } else {
-            text += "プレビュー中のファイルは無い (何も選んでいないか、複数選んでいる)\n"
-        }
+    static func write(_ text: String) {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try? text.write(to: state, atomically: true, encoding: .utf8)
     }
@@ -533,14 +534,12 @@ final class TerminalWebView: WKWebView {
         guard window?.firstResponder === self, let pane,
               e.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock) == .command
         else { return super.performKeyEquivalent(with: e) }
-        if e.keyCode == UInt16(kVK_Delete) { pane.send("\u{17}"); return true }
-        guard let ch = e.charactersIgnoringModifiers?.lowercased(), ch.count == 1,
-              let a = ch.unicodeScalars.first, a.value >= 0x61, a.value <= 0x7a
-        else { return super.performKeyEquivalent(with: e) }
-        switch ch {
-        case "c": pane.copyOrInterrupt()
-        case "v": pane.paste()
-        default: pane.send(String(UnicodeScalar(a.value - 0x60)!))
+        // 読み替えの中身は ShelfLogic.swift の terminalCommandKey
+        switch terminalCommandKey(isDeleteKey: e.keyCode == UInt16(kVK_Delete), characters: e.charactersIgnoringModifiers) {
+        case nil: return super.performKeyEquivalent(with: e)
+        case .copyOrInterrupt: pane.copyOrInterrupt()
+        case .paste: pane.paste()
+        case .send(let s): pane.send(s)
         }
         return true
     }
@@ -552,7 +551,7 @@ final class TerminalWebView: WKWebView {
         let urls = fileURLs(info)
         guard !urls.isEmpty else { return false }
         // シェルの引用符で囲む ('...'。中の ' は '\'' に)
-        pane?.pasteText(urls.map { "'" + $0.path.replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " ") + " ")
+        pane?.pasteText(droppedPathsText(urls))
         window?.makeFirstResponder(self)
         return true
     }
@@ -737,14 +736,24 @@ final class TerminalPane: NSObject, WKScriptMessageHandler, WKNavigationDelegate
 
     func copyOrInterrupt() {
         view.evaluateJavaScript("takeSelection()") { [weak self] r, _ in
-            if let t = r as? String, !t.isEmpty { self?.copy(t) } else { self?.send("\u{03}") }
+            self?.apply(copyOrInterruptAction(selection: r as? String))
         }
     }
 
     func paste() {
         let pb = NSPasteboard.general
-        if let t = pb.string(forType: .string), !t.isEmpty { pasteText(t) }
-        else if pb.canReadObject(forClasses: [NSImage.self], options: nil) { send("\u{16}") }   // 画像は Claude Code が ^V で自分で読む
+        // 画像は Claude Code が ^V で自分で読む。画像は文字が無い時だけ調べる
+        let text = pb.string(forType: .string)
+        let hasImage = (text ?? "").isEmpty && pb.canReadObject(forClasses: [NSImage.self], options: nil)
+        if let action = pasteAction(text: text, hasImage: hasImage) { apply(action) }
+    }
+
+    func apply(_ action: TerminalClipboardAction) {
+        switch action {
+        case .copy(let t): copy(t)
+        case .pasteText(let t): pasteText(t)
+        case .send(let s): send(s)
+        }
     }
 
     // xterm の貼り付けを通す (中のプログラムが求めていれば貼り付けの印で囲む)
@@ -753,7 +762,7 @@ final class TerminalPane: NSObject, WKScriptMessageHandler, WKNavigationDelegate
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSource, NSCollectionViewDelegateFlowLayout, NSWindowDelegate, NSTextFieldDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSource, NSCollectionViewDelegateFlowLayout, NSWindowDelegate, NSTextFieldDelegate, NSSplitViewDelegate {
     var window: ShelfWindow!
     var collection: ShelfCollectionView!
     var scroll: NSScrollView!
@@ -772,16 +781,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
     var watchers: [DispatchSourceFileSystemObject] = []
     var reloadPending = false
     let terminal = TerminalPane()
+    // 左の列とシェルフの間に 2 つ並ぶファイラー。左は右へ、右は左へ送る。シェルフからは下のボタンで左右どちらへも送れる
+    let filers = [FilerPane(key: "left", name: "左"), FilerPane(key: "right", name: "右")]
+    // シェルフの下の操作欄: 左右のファイラーの移し先の名前と、← コピー / ← 移動 (左へ)・コピー → / 移動 → (右へ)
+    let shelfLeftLabel = NSTextField(labelWithString: "")
+    let shelfRightLabel = NSTextField(labelWithString: "")
+    var shelfSendButtons: [NSButton] = []
+    var transferring = false   // コピー・移動の最中 (全部の送るボタンを止める)
+    var columns: ColumnSplitView!   // 左の列・左ファイラー・右ファイラー・シェルフ。仕切りは動かせる
+    var placed = false              // 窓の位置・大きさと列の仕切りを戻したか (初めて出す時に 1 回だけ)
     let preview = QLPreviewView(frame: .zero, style: .normal)!   // 選択が 1 つの時、その中身を出す
     // 動画の時はプレビュー欄を MovieCutter の切り出し画面 (CutterView) に差し替える。preview と同じ場所に重ねる
     let cutterBox = NSView()
     var cutterHost: NSHostingView<AnyView>?
     var previewURL: URL?
+    var filerPick: URL?   // ファイラーで選んだファイル。シェルフの選択を変えるまではこちらをプレビューする
+    var filerPickFrom: Int?
     // 切り出し画面をクリックしてから、窓の他の場所をクリックするまでの間。この間だけ ← → ↑ ↓ / Space を切り出し画面に渡す
     var cutterActive = false
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        ClaudeContext.write(preview: nil)   // 前回の終了時の状態を残さない
         let layout = NSCollectionViewFlowLayout()
         layout.minimumInteritemSpacing = 4
         layout.minimumLineSpacing = 4
@@ -799,8 +818,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
         collection.register(ShelfListItem.self, forItemWithIdentifier: ShelfListItem.id)
         collection.register(BoxHeader.self, forSupplementaryViewOfKind: NSCollectionView.elementKindSectionHeader,
                             withIdentifier: BoxHeader.id)
-        collection.setDraggingSourceOperationMask(.copy, forLocal: false)   // 移動・削除は許さない
-        collection.setDraggingSourceOperationMask(.copy, forLocal: true)    // ターミナルへはパスを渡す (コピー扱い)
         // 開くのはクリックしたセルが表示しているファイル (再読込で並びがずれても取り違えない)
         collection.onReturn = { [weak self] in self?.renameSelected() }
         collection.onOpen = { [weak self] ip in
@@ -830,15 +847,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
         let searchBar = makeSearchBar()
         let content = NSView()
         let pane = terminal.view
-        func line() -> NSView {
-            let v = NSView()
-            v.wantsLayer = true
-            v.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.15).cgColor
-            return v
+        let previewLine = NSView()   // ターミナルとプレビューの境目
+        previewLine.wantsLayer = true
+        previewLine.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.15).cgColor
+        // 左の列: 上半分はターミナル、下半分はプレビュー
+        let leftColumn = NSView()
+        for v in [pane, previewLine, preview, cutterBox] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            leftColumn.addSubview(v)
         }
-        let paneLine = line()      // 左の列と一覧の境目
-        let previewLine = line()   // ターミナルとプレビューの境目
-        for v in [searchBar, pane, previewLine, preview, cutterBox, paneLine, scroll!] {
+        columns = ColumnSplitView()
+        columns.isVertical = true
+        columns.dividerStyle = .thin
+        columns.delegate = self
+        // シェルフの列: 一覧と、下の操作欄
+        let shelfColumn = NSView()
+        let shelfBar = makeShelfBar()
+        for v in [scroll!, shelfBar] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            shelfColumn.addSubview(v)
+        }
+        for v in [leftColumn] + filers.map(\.view) + [shelfColumn] { columns.addArrangedSubview(v) }
+        // 窓の大きさを変えた時はシェルフが伸び縮みする (他の列は幅を保つ)
+        for i in 0..<3 { columns.setHoldingPriority(NSLayoutConstraint.Priority(260), forSubviewAt: i) }
+        columns.setHoldingPriority(NSLayoutConstraint.Priority(250), forSubviewAt: 3)
+        columns.onDoubleClickDivider = { [weak self] i in self?.alignFilers(i) }
+        for (i, f) in filers.enumerated() {
+            let other = filers[1 - i]
+            f.onTransfer = { [weak self] move in self?.transfer(f.selectedURLs, into: other.destination, move: move) }
+            f.onSelect = { [weak self] byUser in self?.filerSelected(i, byUser: byUser) }
+            f.onRename = { [weak self] in
+                guard let self, let src = f.renameTarget else { return }
+                self.renameItem(src) { dst in
+                    f.reload(selecting: dst)
+                    other.reload()
+                }
+            }
+            f.onTrash = { [weak self] in
+                self?.trash(f.selectedURLs) { self?.filers.forEach { $0.reload() } }
+            }
+        }
+        for v in [searchBar, columns!] {
             v.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(v)
         }
@@ -847,26 +896,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
             searchBar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             searchBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             searchBar.heightAnchor.constraint(equalToConstant: 36),
-            pane.topAnchor.constraint(equalTo: searchBar.bottomAnchor),
-            pane.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            pane.widthAnchor.constraint(equalToConstant: leftWidth),
+            columns.topAnchor.constraint(equalTo: searchBar.bottomAnchor),
+            columns.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            columns.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            columns.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            // 列の最小幅 (仕切りをここより狭くは動かせない)
+            leftColumn.widthAnchor.constraint(greaterThanOrEqualToConstant: 240),
+            filers[0].view.widthAnchor.constraint(greaterThanOrEqualToConstant: 200),
+            filers[1].view.widthAnchor.constraint(greaterThanOrEqualToConstant: 200),
+            scroll.topAnchor.constraint(equalTo: shelfColumn.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: shelfColumn.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: shelfColumn.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: shelfBar.topAnchor),
+            shelfBar.leadingAnchor.constraint(equalTo: shelfColumn.leadingAnchor),
+            shelfBar.trailingAnchor.constraint(equalTo: shelfColumn.trailingAnchor),
+            shelfBar.bottomAnchor.constraint(equalTo: shelfColumn.bottomAnchor),
+            pane.topAnchor.constraint(equalTo: leftColumn.topAnchor),
+            pane.leadingAnchor.constraint(equalTo: leftColumn.leadingAnchor),
+            pane.trailingAnchor.constraint(equalTo: leftColumn.trailingAnchor),
             pane.heightAnchor.constraint(equalTo: preview.heightAnchor),   // 上下半分ずつ
             previewLine.topAnchor.constraint(equalTo: pane.bottomAnchor),
-            previewLine.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            previewLine.trailingAnchor.constraint(equalTo: pane.trailingAnchor),
+            previewLine.leadingAnchor.constraint(equalTo: leftColumn.leadingAnchor),
+            previewLine.trailingAnchor.constraint(equalTo: leftColumn.trailingAnchor),
             previewLine.heightAnchor.constraint(equalToConstant: 1),
             preview.topAnchor.constraint(equalTo: previewLine.bottomAnchor),
-            preview.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            preview.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            preview.trailingAnchor.constraint(equalTo: pane.trailingAnchor),
-            paneLine.topAnchor.constraint(equalTo: searchBar.bottomAnchor),
-            paneLine.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            paneLine.leadingAnchor.constraint(equalTo: pane.trailingAnchor),
-            paneLine.widthAnchor.constraint(equalToConstant: 1),
-            scroll.topAnchor.constraint(equalTo: searchBar.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: paneLine.trailingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            preview.bottomAnchor.constraint(equalTo: leftColumn.bottomAnchor),
+            preview.leadingAnchor.constraint(equalTo: leftColumn.leadingAnchor),
+            preview.trailingAnchor.constraint(equalTo: leftColumn.trailingAnchor),
             cutterBox.topAnchor.constraint(equalTo: preview.topAnchor),
             cutterBox.bottomAnchor.constraint(equalTo: preview.bottomAnchor),
             cutterBox.leadingAnchor.constraint(equalTo: preview.leadingAnchor),
@@ -898,13 +954,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
     // MARK: - 出し入れ
 
     func toggle() {
-        let onScreen = window.isVisible && !window.isMiniaturized
-        if onScreen && NSApp.isActive && window.isKeyWindow {
+        switch toggleAction(visible: window.isVisible, miniaturized: window.isMiniaturized,
+                            appActive: NSApp.isActive, keyWindow: window.isKeyWindow) {
+        case .hide:
             hide()
-        } else if onScreen {
+        case .bringToFront:
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
-        } else {
+        case .show:
             show()
         }
     }
@@ -912,19 +969,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
     // 隠れたまま位置を決めてから表示する (古い位置に一瞬出ない)
     func show() {
         scroll.contentInsets.bottom = 0   // keepHeaderInPlace が足した余白を戻す
-        let screen = NSScreen.screens.max { $0.frame.maxX < $1.frame.maxX }   // 一番右の画面
-        if let vis = screen?.visibleFrame {   // visibleFrame で右配置 Dock とメニューバーを避ける
-            // 左の列 + 境目 1px + シェルフ 4 列 (枠 96+8 と間 4・左右の sectionInset)。スクロールバーが幅を取る設定ならその分も足す
-            let shelf = 4 * (thumbSize.width + 8) + 3 * 4 + 12
-                + NSScroller.scrollerWidth(for: .regular, scrollerStyle: NSScroller.preferredScrollerStyle)
-            let w = min(vis.width, leftWidth + 1 + shelf)
-            window.setFrame(NSRect(x: vis.maxX - w, y: vis.minY + taskbarInset, width: w, height: vis.height - taskbarInset),
-                            display: false)
-        }
+        if !placed { place() }
         if window.isMiniaturized { window.deminiaturize(nil) }
         reload()
+        filers.forEach { $0.reload() }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+    }
+
+    // 初めて出す時だけ: 前回の窓の位置・大きさと列の仕切りを戻す。
+    // 窓は、記録が無いか今の画面のどこにも掛からなければ、一番右の画面の右端に既定の大きさで置く
+    // (visibleFrame で右配置 Dock とメニューバーを避け、下は自作タスクバーの分を空ける)
+    func place() {
+        let d = UserDefaults.standard
+        // 左の列 + ファイラー 2 つ + シェルフ 4 列 (枠 96+8 と間 4・左右の sectionInset) + 仕切り 3 本。スクロールバーが幅を取る設定ならその分も足す
+        let shelf = 4 * (thumbSize.width + 8) + 3 * 4 + 12
+            + NSScroller.scrollerWidth(for: .regular, scrollerStyle: NSScroller.preferredScrollerStyle)
+        // 決め方は ShelfLogic.swift の initialWindowFrame
+        if let frame = initialWindowFrame(saved: d.string(forKey: "windowFrame"),
+                                          screens: NSScreen.screens.map { ($0.frame, $0.visibleFrame) },
+                                          width: leftWidth + 2 * filerWidth + shelf + 3, bottomInset: taskbarInset) {
+            window.setFrame(frame, display: false)
+        }
+        window.layoutIfNeeded()
+        let saved = (d.array(forKey: "columnDividers") as? [Double])?.map { CGFloat($0) }
+        let positions = saved?.count == 3 ? saved!
+            : [leftWidth, leftWidth + 1 + filerWidth, leftWidth + 2 + 2 * filerWidth]
+        for (i, x) in positions.enumerated() { columns.setPosition(x, ofDividerAt: i) }
+        placed = true
+    }
+
+    func saveFrame() {
+        guard placed else { return }
+        UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: "windowFrame")
+    }
+
+    func windowDidMove(_ notification: Notification) { saveFrame() }
+
+    // MARK: - 列の仕切り
+
+    // 仕切りは細い線だが、掴める幅は左右 3px ずつ広げる
+    func splitView(_ splitView: NSSplitView, effectiveRect proposedEffectiveRect: NSRect, forDrawnRect drawnRect: NSRect,
+                   ofDividerAt dividerIndex: Int) -> NSRect {
+        drawnRect.insetBy(dx: -3, dy: 0)
+    }
+
+    // 仕切りを動かした時・窓の大きさを変えた時。位置を残し、シェルフの並びを今の幅で組み直す
+    func splitViewDidResizeSubviews(_ notification: Notification) {
+        collection?.collectionViewLayout?.invalidateLayout()
+        guard placed else { return }
+        let xs = columns.arrangedSubviews.prefix(3).map { Double($0.frame.maxX) }
+        UserDefaults.standard.set(xs, forKey: "columnDividers")
+    }
+
+    // 2 つのファイラーの間の仕切りをダブルクリック: 右のファイラーの幅を左に揃える (右の仕切りを動かす。シェルフが伸び縮みする)
+    func alignFilers(_ divider: Int) {
+        guard divider == 1 else { return }
+        let v = columns.arrangedSubviews
+        columns.setPosition(v[2].frame.minX + v[1].frame.width, ofDividerAt: 2)
     }
 
     // ⌃⌥⌘F16。Carbon ホットキーは Parallels (Coherence) が前面でも発火する
@@ -1011,7 +1113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
     }
 
     var searchWords: [String] {
-        searchField.stringValue.split { $0.isWhitespace }.map(String.init)
+        splitSearchWords(searchField.stringValue)
     }
 
     func controlTextDidChange(_ obj: Notification) {
@@ -1036,12 +1138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
     // MARK: - 箱
 
     func loadBoxes() {
-        if let data = UserDefaults.standard.data(forKey: "boxes"),
-           let saved = try? JSONDecoder().decode([Box].self, from: data) {
-            boxes = saved
-        } else {
-            boxes = [Box(filter: "")]
-        }
+        boxes = decodeBoxes(UserDefaults.standard.data(forKey: "boxes"))
     }
 
     func saveBoxes() {
@@ -1086,12 +1183,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
         endEditing()
         guard let i = boxes.firstIndex(where: { $0.id == id }) else { return }
         keepHeaderInPlace(id) {
-            if boxes[i].byName == byName {
-                boxes[i].ascending.toggle()
-            } else {
-                boxes[i].byName = byName
-                boxes[i].ascending = byName
-            }
+            (boxes[i].byName, boxes[i].ascending) = toggledSort(byName: boxes[i].byName, ascending: boxes[i].ascending,
+                                                                 pressedName: byName)
             saveBoxes()
             refreshBox(i)
         }
@@ -1286,7 +1379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
     // 検索語で絞ったファイル (フォルダは読み直さない)
     func searchHits() -> [URL] {
         let words = searchWords
-        return files.filter { u in words.allSatisfy { u.lastPathComponent.localizedStandardContains($0) } }
+        return files.filter { matchesSearch($0.lastPathComponent, words) }
     }
 
     func url(at ip: IndexPath) -> URL? {
@@ -1368,6 +1461,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
 
     func windowDidResize(_ notification: Notification) {
         collection.collectionViewLayout?.invalidateLayout()
+        saveFrame()
     }
 
     // 閉じた箱は見出しだけの高さにする
@@ -1400,18 +1494,83 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
         return item
     }
 
-    func collectionView(_ cv: NSCollectionView, canDragItemsAt indexPaths: Set<IndexPath>, with event: NSEvent) -> Bool { true }
+    // ドラッグでは何も持ち出さない (思わぬ所へ落としてコピーしてしまう事故を防ぐ。送るのは下のボタンだけ)
+    func collectionView(_ cv: NSCollectionView, canDragItemsAt indexPaths: Set<IndexPath>, with event: NSEvent) -> Bool { false }
 
-    func collectionView(_ cv: NSCollectionView, pasteboardWriterForItemAt ip: IndexPath) -> NSPasteboardWriting? {
-        url(at: ip) as NSURL?
-    }
+    // シェルフの選択を変えたら、プレビューはシェルフ側に戻す
+    func collectionView(_ cv: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) { shelfSelected() }
+    func collectionView(_ cv: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) { shelfSelected() }
 
-    func collectionView(_ cv: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
+    func shelfSelected() {
+        filerPick = nil
+        filerPickFrom = nil
         updateTrashButton()
     }
-    func collectionView(_ cv: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) { updateTrashButton() }
 
-    // MARK: - タイトルバー右端のボタン (全部開く・全部閉じる・箱の追加・ゴミ箱)
+    // ファイラーの選択が変わった。手で選んだならファイル 1 つの時はプレビューに
+    // 読み直しで付け直した時は、そのファイラーのファイルをプレビュー中の時だけ追いかける
+    func filerSelected(_ i: Int, byUser: Bool) {
+        let f = filers[i]
+        if byUser {
+            filerPick = f.pickedFile
+            filerPickFrom = i
+        } else if filerPickFrom == i {
+            filerPick = f.pickedFile
+        }
+        updatePreview()
+        refreshBars()
+    }
+
+    // 各列の下の操作欄の、移し先の名前とボタンの状態 (選択が変わるたび・読み直しのたび)
+    func refreshBars() {
+        let dests = filers.map { $0.destination }
+        let names = dests.map { FileManager.default.displayName(atPath: $0.path) }
+        filers[0].setTarget("右: \(names[1]) →", path: dests[1].path)
+        filers[1].setTarget("← 左: \(names[0])", path: dests[0].path)
+        shelfLeftLabel.stringValue = "← 左: \(names[0])"
+        shelfLeftLabel.toolTip = dests[0].path
+        shelfRightLabel.stringValue = "右: \(names[1]) →"
+        shelfRightLabel.toolTip = dests[1].path
+        let has = !collection.selectionIndexPaths.isEmpty
+        for b in shelfSendButtons { b.isEnabled = has && !transferring }
+        trashButton?.isEnabled = has
+        renameButton?.isEnabled = renameTarget != nil
+        writeClaudeState()
+    }
+
+    // claude に渡す今の状態 (話しかけるたびにフックが cat する)。選択・プレビュー・ファイラーのフォルダが変わるたびに書き直す。
+    // 起動直後の 1 回目 (refreshBars から) で前回の終了時の状態も消える
+    func writeClaudeState() {
+        // 文の組み立ては ShelfLogic.swift の claudeStateText
+        let preview = previewURL.map { url -> (path: String, size: String) in
+            let v = try? url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
+            let size = v?.isDirectory == true ? "フォルダ"
+                : v?.fileSize.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? "?"
+            return (url.path, size)
+        }
+        ClaudeContext.write(claudeStateText(
+            preview: preview, shelf: selectedURLs,
+            filers: filers.map { ClaudeFilerState(name: $0.name, current: $0.current, selected: $0.selectedURLs, destination: $0.destination) },
+            bookmarks: FilerBookmarks.paths.map { URL(fileURLWithPath: $0) }))
+    }
+
+    // シェルフの下の操作欄。左端は左のファイラーへ、右端は右のファイラーへ送る。真ん中は名前の変更とゴミ箱
+    func makeShelfBar() -> NSView {
+        shelfSendButtons = [smallButton("← コピー", self, #selector(shelfCopyLeft)), smallButton("← 移動", self, #selector(shelfMoveLeft)),
+                            smallButton("コピー →", self, #selector(shelfCopyRight)), smallButton("移動 →", self, #selector(shelfMoveRight))]
+        renameButton = smallButton("名前を変更", self, #selector(renameSelected))
+        trashButton = smallButton("削除", self, #selector(trashSelected))
+        trashButton.toolTip = "ゴミ箱に入れる"
+        return actionBar(left: shelfLeftLabel, right: shelfRightLabel, leading: Array(shelfSendButtons[0...1]),
+                         center: [renameButton, trashButton], trailing: Array(shelfSendButtons[2...3]))
+    }
+
+    @objc func shelfCopyLeft() { transfer(selectedURLs, into: filers[0].destination, move: false) }
+    @objc func shelfMoveLeft() { transfer(selectedURLs, into: filers[0].destination, move: true) }
+    @objc func shelfCopyRight() { transfer(selectedURLs, into: filers[1].destination, move: false) }
+    @objc func shelfMoveRight() { transfer(selectedURLs, into: filers[1].destination, move: true) }
+
+    // MARK: - タイトルバー右端のボタン (全部開く・全部閉じる・箱の追加)
 
     // 文字の小さい角丸ボタン (Mac 標準の見た目)。文言は Finder の言い回しに合わせ、幅は全部同じ
     func addTitlebarButtons() {
@@ -1423,10 +1582,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
             return b
         }
         plusButton = button("箱を追加", #selector(addBox))
-        trashButton = button("ゴミ箱に入れる", #selector(trashSelected))
-        renameButton = button("名前を変更", #selector(renameSelected))
-        let buttons = [button("すべて開く", #selector(openAllBoxes)), button("すべて閉じる", #selector(closeAllBoxes)),
-                       plusButton!, renameButton!, trashButton!]
+        let buttons = [button("すべて開く", #selector(openAllBoxes)), button("すべて閉じる", #selector(closeAllBoxes)), plusButton!]
         // 幅は文字数に合わせず、いちばん長い文言のボタンに揃える
         let width = buttons.map { $0.fittingSize.width }.max() ?? 0
         for b in buttons { b.widthAnchor.constraint(equalToConstant: width).isActive = true }
@@ -1442,16 +1598,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
     }
 
     func updateTrashButton() {
-        trashButton?.isEnabled = !collection.selectionIndexPaths.isEmpty
-        renameButton?.isEnabled = renameTarget != nil
+        refreshBars()
         updatePreview()
     }
 
-    // 選択が変わるたびに呼ばれる (updateTrashButton 経由)。選択が 1 つの時だけ出し、複数・無しなら空にする。
+    // 選択が変わるたびに呼ばれる (updateTrashButton 経由・ファイラーの選択から)。ファイラーでファイルを 1 つ選んでいればそれ、
+    // 無ければシェルフの選択が 1 つの時だけ出し、複数・無しなら空にする。
     // 同じファイルのままなら差し替えない (フォルダの再読込のたびに動画が頭に戻る・ちらつくのを防ぐ)
     // 動画は QuickLook ではなく CutterView (../../MovieCutter のソースを build.sh で直接ビルドに含めている) で出す
     func updatePreview() {
-        let url = renameTarget
+        let url = filerPick ?? renameTarget
         guard url != previewURL else { return }
         previewURL = url
         if let host = cutterHost {
@@ -1485,7 +1641,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
             preview.isHidden = false
             preview.previewItem = url as NSURL?
         }
-        ClaudeContext.write(preview: url)   // claude が話しかけられた時に読む
+        writeClaudeState()
     }
 
     // 選択中のファイル。同じファイルが複数の箱で選ばれていても 1 つに数える
@@ -1497,11 +1653,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
         guard !urls.isEmpty else { return }
         collection.deselectAll(nil)
         updateTrashButton()
-        // Finder のゴミ箱と同じ扱い (「戻す」が効く)。表示はフォルダ監視の再読込で消える
-        // 失敗は画面に出す (前はログだけで、押しても何も起きないように見えた。ログの中身は伏せ字になり読めない)
+        trash(urls) {}   // シェルフの表示はフォルダ監視の再読込で消える
+    }
+
+    // ゴミ箱へ (シェルフ・ファイラーの「削除」)。Finder のゴミ箱と同じ扱い (「戻す」が効く)。終わったら then を呼ぶ
+    // 失敗は画面に出す (前はログだけで、押しても何も起きないように見えた。ログの中身は伏せ字になり読めない)
+    func trash(_ urls: [URL], then: @escaping () -> Void) {
+        guard !urls.isEmpty else { return }
         NSWorkspace.shared.recycle(urls) { [weak self] _, error in
-            guard let error, let self else { return }
             DispatchQueue.main.async {
+                then()
+                guard let error, let self else { return }
                 let alert = NSAlert(error: error)
                 alert.messageText = "ゴミ箱に入れられませんでした"
                 let ns = error as NSError
@@ -1511,18 +1673,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
             }
         }
     }
+    // MARK: - コピー・移動 (各列の下の「コピー」「移動」)
+
+    // 選んでいるもの (シェルフか片方のファイラー) を、ファイラーの移し先へ。同名があれば一度だけ聞く (両方とも残す / やめる)。
+    // 大きなファイルや別ボリュームへの移動は時間がかかるので裏で行い、終わったらファイラーとシェルフを読み直す
+    func transfer(_ sources: [URL], into dest: URL, move: Bool) {
+        guard window.attachedSheet == nil, !transferring else { return }
+        let urls = transferOrder(sources)
+        guard !urls.isEmpty else { return }
+        let verb = move ? "移動" : "コピー"
+        let conflicts = transferConflictList(urls, into: dest, move: move)   // 中身は ShelfLogic.swift
+        let run = { (keepBoth: Bool) in
+            self.transferring = true   // 終わるまで全部の送るボタンを止める
+            self.filers.forEach { $0.setBusy("\(verb)中…") }
+            self.refreshBars()
+            DispatchQueue.global(qos: .userInitiated).async {
+                let results = urls.map { ($0, transferItem($0, into: dest, move: move, keepBoth: keepBoth)) }
+                DispatchQueue.main.async { self.finishTransfer(results, verb: verb) }
+            }
+        }
+        guard !conflicts.isEmpty else { run(false); return }
+        let alert = NSAlert()
+        alert.messageText = "「\(FileManager.default.displayName(atPath: dest.path))」に同じ名前のものがあります"
+        let listed = conflicts.prefix(8).map { "・" + $0.lastPathComponent }.joined(separator: "\n")
+        alert.informativeText = listed + (conflicts.count > 8 ? "\n…ほか \(conflicts.count - 8) 個" : "")
+            + "\n\n「両方とも残す」で、\(verb)する方に番号を付けて置きます (上書きはしません)。"
+        alert.addButton(withTitle: "両方とも残す")
+        alert.addButton(withTitle: "キャンセル")
+        alert.beginSheetModal(for: window) { response in
+            if response == .alertFirstButtonReturn { run(true) }
+        }
+    }
+
+    func finishTransfer(_ results: [(URL, TransferOutcome)], verb: String) {
+        transferring = false
+        filers.forEach { $0.setBusy(nil); $0.reload() }
+        reload()   // 移動ならシェルフから消える (フォルダの監視でも消えるが、待たずに反映する)
+        guard let message = transferFailureAlert(results, verb: verb) else { return }   // 文は ShelfLogic.swift
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = message.title
+        alert.informativeText = message.body
+        alert.beginSheetModal(for: window)
+    }
+
     // MARK: - 名前の変更
 
     // 名前を入れるシート。最初は拡張子を除いた部分を選択しておく (Finder と同じ)
     // 名前を変える対象 (プレビューの対象も同じ): シェルフで選んだ 1 つ
-    var renameTarget: URL? {
-        let urls = selectedURLs
-        return urls.count == 1 ? urls[0] : nil
-    }
+    var renameTarget: URL? { onlyOne(selectedURLs) }
 
     @objc func renameSelected() {
-        guard window.attachedSheet == nil else { return }
         guard let src = renameTarget else { return }
+        // 表示はフォルダ監視の再読込で更新される。その時に新しい名前のファイルを選択し直す
+        renameItem(src) { [weak self] dst in
+            self?.selectAfterReload = dst
+            self?.filers.forEach { $0.reload() }
+        }
+    }
+
+    // 名前の変更 (シェルフ・ファイラーの「名前を変更」)。変えたら done に新しい場所を渡す
+    func renameItem(_ src: URL, done: @escaping (URL) -> Void) {
+        guard window.attachedSheet == nil else { return }
+        let isFolder = (try? src.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]))
+            .map { $0.isDirectory == true && $0.isPackage != true } ?? false
         let old = src.lastPathComponent
         let field = NSTextField(string: old)
         field.frame = NSRect(x: 0, y: 0, width: 360, height: 22)
@@ -1537,40 +1751,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
         alert.window.initialFirstResponder = field
         alert.beginSheetModal(for: window) { response in
             guard response == .alertFirstButtonReturn else { return }
-            self.confirmExtension(src, field.stringValue)
+            // フォルダは拡張子を持たない扱い (「v1.2」のような名前で拡張子の確認を出さない)
+            if isFolder { self.rename(src, to: field.stringValue, done: done) } else { self.confirmExtension(src, field.stringValue, done: done) }
         }
         DispatchQueue.main.async {
-            let ext = (old as NSString).pathExtension
-            let base = ext.isEmpty || old.hasPrefix(".") ? old.utf16.count : old.utf16.count - ext.utf16.count - 1
-            field.currentEditor()?.selectedRange = NSRange(location: 0, length: base)
+            field.currentEditor()?.selectedRange = NSRange(location: 0, length: renameInitialSelection(old, isFolder: isFolder))
         }
     }
 
     // 拡張子が変わる時は一度止める (開くアプリが変わるため。Finder と同じ確認)
-    func confirmExtension(_ src: URL, _ name: String) {
-        let oldExt = src.pathExtension, newExt = (name as NSString).pathExtension
-        guard oldExt.lowercased() != newExt.lowercased() else { rename(src, to: name); return }
+    func confirmExtension(_ src: URL, _ name: String, done: @escaping (URL) -> Void) {
+        guard let question = extensionChangeQuestion(src, name) else { rename(src, to: name, done: done); return }
         let alert = NSAlert()
-        alert.messageText = newExt.isEmpty ? "拡張子「.\(oldExt)」を取り除きますか?"
-            : oldExt.isEmpty ? "拡張子「.\(newExt)」を付けますか?" : "拡張子を「.\(oldExt)」から「.\(newExt)」に変えますか?"
+        alert.messageText = question
         alert.informativeText = "変えると、別のアプリで開かれるようになる場合があります。"
         alert.addButton(withTitle: "変更")
         alert.addButton(withTitle: "キャンセル")
         alert.beginSheetModal(for: window) { response in
-            if response == .alertFirstButtonReturn { self.rename(src, to: name) }
+            if response == .alertFirstButtonReturn { self.rename(src, to: name, done: done) }
         }
     }
 
     // 手順 (ファイルを失わないための工夫) は RenameFile.swift の renameInPlace の説明
-    func rename(_ src: URL, to name: String) {
+    func rename(_ src: URL, to name: String, done: (URL) -> Void) {
         switch renameInPlace(src, to: name) {
         case .unchanged:
             return
         case .rejected(let reason), .failed(let reason):
             showRenameError(src.lastPathComponent, reason)
         case .renamed(let dst):
-            // 表示はフォルダ監視の再読込で更新される。その時に新しい名前のファイルを選択し直す
-            selectAfterReload = dst
+            done(dst)
         }
     }
 
