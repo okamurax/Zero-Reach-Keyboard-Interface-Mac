@@ -306,6 +306,11 @@ local function newCanvas(frame)
     function methods.mouseCallback(_, fn) c._mouse = fn end
     function methods.canvasMouseEvents(_, ...) c._mouseEvents = { ... } end
     function methods.show(_) c._shown = true end
+    -- 写し取った絵は「small:元の絵@幅x高さ」という文字にする (縮めた大きさを検査で見るため)
+    function methods.imageFromCanvas(_)
+        local e = c._elements[1]
+        return string.format("small:%s@%dx%d", tostring(e and e.image), c._frame.w, c._frame.h)
+    end
     function methods.delete(_) c._deleted = true; c._shown = false end
     function methods.minimumTextSize(_, _, text)
         if world.measureFail and world.measureFail(text) then error("fake measure failure", 2) end
@@ -383,10 +388,24 @@ end
 
 
 
--- バーのクリック。y は省略時にボタンの中ほど。
+-- バー・小窓のクリック (押して、同じ所で離す)。y は省略時にボタンの中ほど。
+-- 離した時には、押されているボタンはもう無い (実機と同じ。右クリックかどうかは押した時にしか分からない)
 function F.click(canvas, x, y)
+    F.press(canvas, x, y)
+    F.release(canvas, x, y)
+end
+
+function F.press(canvas, x, y)
     assert(canvas._mouse, "mouseCallback が未登録")
     canvas._mouse(canvas, "mouseDown", 1, x, y or 20)
+end
+
+function F.release(canvas, x, y)
+    if canvas._deleted then return end
+    local mouse = world.mouse
+    world.mouse = { left = false, right = false }
+    canvas._mouse(canvas, "mouseUp", 1, x, y or 20)
+    world.mouse = mouse
 end
 
 ------------------------------------------------------------------------

@@ -48,7 +48,7 @@ SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk swiftc -typecheck 
 | `test_taskbar.lua`、`test_taskbar_defense.lua` | taskbar.lua (タスクバー・時計・通知の小窓) |
 | `test_notify.lua`、`test_notify_defense.lua` | notify.lua (通知の受け口。認証の組み合わせ、ファズ、セキュリティ) |
 | `test_init.lua` | init.lua を偽の `hs` の上で読み込み、ホットキーのコールバックを通して確かめる |
-| `test_winlist.lua` | winlist.lua (F13+R の窓一覧。集める窓、並べ方、出す・選ぶ・閉じる、× で窓を閉じる、Tsuzuri → それ以外 → 閉じるの段) |
+| `test_winlist.lua` | winlist.lua (F13+R の窓一覧。集める窓、並べ方、出す・選ぶ・閉じる、× で窓を閉じる、Tsuzuri → それ以外 → 閉じるの段、前に撮った絵と次の段の準備) |
 | `rename_fuzz.swift`、`transfer_test.swift` | DownloadsShelf の名前の変更のファズ、コピー・移動 |
 | `ds_testkit.swift` | DownloadsShelf のテストの共通の道具 (印、機能 × 種類の件数表、子プロセスで回す仕組み) |
 | `shelf_logic_test.swift`、`transfer_more_test.swift`、`rename_more_test.swift` | DownloadsShelf の箱・検索・並び・ファイラー・コピー・移動・名前の変更 |

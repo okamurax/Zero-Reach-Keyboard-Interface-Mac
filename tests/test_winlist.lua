@@ -429,19 +429,13 @@ test("winlist.snapshot", "状態遷移", "絵を撮っている途中で閉じ�
     eq(F.world().snapshotCalls, { 1, 2, 1, 2, 3 }, "次に出せば最初から撮る")
 end)
 
-test("winlist.snapshot", "状態遷移", "撮っている途中で × で並べ直したら、前の続きは捨てて、残った窓を新しい枠に撮り直す", function()
+test("winlist.snapshot", "状態遷移", "撮っている途中で × で並べ直したら、撮った窓はその絵ですぐ出し (撮り直さない)、まだの窓だけ新しい枠で撮る", function()
     local W = fresh()
     tsuWin(1); tsuWin(2); tsuWin(3)
     W.toggle(isTsu)
-    F.advance(0)   -- いったん全部撮る
-    local c = shownCanvases()[1]
-    c._mouse(c, "mouseMove", "_canvas_", closeCenter(c, 1))
-    click(c, closeCenter(c, 1))
-    local c2 = shownCanvases()[1]
-    eq({ c2[2].type, c2[2 + K].type }, { "rectangle", "rectangle" }, "並べ直した直後は灰色の板")
     F.world().onSnapshot = function(id)
         if id == 2 then
-            hs.timer.doAfter(0, function()   -- 撮っている最中に 2 の × を押した
+            hs.timer.doAfter(0, function()   -- 2 を撮っている最中に 1 の × を押した
                 local cc = shownCanvases()[1]
                 cc._mouse(cc, "mouseMove", "_canvas_", closeCenter(cc, 1))
                 click(cc, closeCenter(cc, 1))
@@ -449,11 +443,137 @@ test("winlist.snapshot", "状態遷移", "撮っている途中で × で並べ�
         end
     end
     F.advance(0)
-    local c3 = shownCanvases()[1]
-    eq({ #c3, title(c3, 1), c3[2].type, c3[2].image }, { 1 + K, "w3 - Tsuzuri", "image", "snap3" }, "残った 3 だけが絵になる")
-    eq(F.world().snapshotCalls, { 1, 2, 3, 2, 3 }, "前の続き (3 枚目) は撮らず、新しい並びで 3 を撮る")
-    eq(F.world().actions, { { "close", 1 }, { "close", 2 } })
+    local c = shownCanvases()[1]
+    eq({ #c, title(c, 1), title(c, 2) }, { 1 + 2 * K, "w2 - Tsuzuri", "w3 - Tsuzuri" })
+    eq({ c[2].type, c[2].image }, { "image", "snap2" }, "撮った 2 はその絵")
+    eq({ c[2 + K].type, c[2 + K].image }, { "image", "snap3" }, "3 は新しい並びで撮った")
+    eq(F.world().snapshotCalls, { 1, 2, 3 }, "同じ窓を 2 度撮らない")
+    eq(F.world().actions, { { "close", 1 } })
     eq(F.activeTimers(), 0)
+end)
+
+test("winlist.snapshot", "状態遷移", "前に撮った絵: 次に出した瞬間は縮めて覚えておいた絵を見せ、撮り直して差し替える。初めての窓は灰色の板", function()
+    local W = fresh()
+    tsuWin(1); tsuWin(2, nil, { frame = { x = 0, y = 0, w = 1000, h = 1000 } })
+    W.toggle(isTsu); F.advance(0); W.toggle(isTsu)
+    tsuWin(3)
+    F.world().snapshots[1] = "snap1b"
+    W.toggle(isTsu)
+    local c = shownCanvases()[1]
+    eq({ c[2].type, c[2].image }, { "image", "small:snap1@640x400" }, "前の絵を 640x400 に収めて覚えていた")
+    eq(c[2].frame, thumb(c, 1), "見せる枠は今の並びの物")
+    eq(c[2 + K].image, "small:snap2@400x400", "縦横比のまま縮める")
+    eq(c[2 + 2 * K].type, "rectangle", "初めての窓は灰色の板")
+    F.advance(0)
+    eq({ c[2].image, c[2 + K].image, c[2 + 2 * K].image }, { "snap1b", "snap2", "snap3" }, "撮り直して差し替える")
+end)
+
+test("winlist.snapshot", "境界値", "覚えておく絵は 60 枚まで。超えたら一番長く使っていない物から捨てる。× で閉じた窓の絵も捨てる", function()
+    local W = fresh()
+    for id = 1, 61 do tsuWin(id) end
+    W.toggle(isTsu); F.advance(0); W.toggle(isTsu)
+    W.toggle(isTsu)
+    local c = shownCanvases()[1]
+    eq(c[2].type, "rectangle", "最初に撮った 1 は捨てた")
+    eq(c[2 + K].type, "image", "2 は残る")
+    eq(c[2 + 60 * K].type, "image", "61 は残る")
+    -- 出した時に見せた物は使ったことになる。1 を撮り直すと、使っていない物 (どれも見せたので、見せた順の最初 = 2) を捨てる
+    F.advance(0); W.toggle(isTsu)
+    W.toggle(isTsu)
+    c = shownCanvases()[1]
+    local images = 0
+    for i = 1, 61 do if c[2 + (i - 1) * K].type == "image" then images = images + 1 end end
+    eq(images, 60, "60 枚まで")
+    -- × で閉じた窓は覚えておかない
+    W = fresh()
+    tsuWin(1); tsuWin(2)
+    W.toggle(isTsu); F.advance(0)
+    c = shownCanvases()[1]
+    c._mouse(c, "mouseMove", "_canvas_", closeCenter(c, 1))
+    click(c, closeCenter(c, 1))
+    W.toggle(isTsu)
+    eq(W.isShown(), false)
+    W.toggle(isTsu)   -- 偽の close は窓を消さないので、1 はまだ並ぶ
+    c = shownCanvases()[1]
+    eq({ title(c, 1), c[2].type }, { "w1 - Tsuzuri", "rectangle" }, "閉じた窓の絵は覚えていない")
+    eq(c[2 + K].type, "image", "ほかの窓の絵は覚えている")
+end)
+
+test("winlist.cycle", "状態遷移", "段を撮り終えたら次の段を準備する (集めて撮る)。次に押すと集め直さず、撮った絵ですぐ出す。撮り直さない", function()
+    local W = fresh()
+    local A = F.newApp({ bundle = "com.example.a", name = "A" })
+    tsuWin(1, "t - Tsuzuri")
+    F.addWindow({ app = A, id = 2, title = "a", screen = 1, frame = { x = 0, y = 0, w = 800, h = 500 } })
+    F.addWindow({ app = A, id = 3, title = "b", screen = 1, frame = { x = 0, y = 0, w = 800, h = 500 } })
+    F.world().snapshots[2], F.world().snapshots[3] = "snap2", "snap3"
+    local calls = 0
+    local stages = {
+        function() return W.windowsOf(isTsu) end,
+        function() calls = calls + 1; return W.windowsOf(function(app) return app:name() == "A" end) end,
+    }
+    W.cycle(stages)
+    eq(calls, 0, "出した時はまだ集めない")
+    F.advance(0)
+    eq(calls, 1, "1 段目を撮り終えたら集める")
+    eq(F.world().snapshotCalls, { 1, 2, 3 }, "続けて 2 段目も撮っておく")
+    eq(W.isShown(), true); eq(#shownCanvases(), 1, "準備の間も 1 段目を出したまま")
+    W.cycle(stages)
+    eq(calls, 1, "2 段目は集め直さない")
+    local c = shownCanvases()[1]
+    eq({ title(c, 1), c[2].image, c[2 + K].image }, { "a", "snap2", "snap3" }, "出した瞬間から撮った絵")
+    F.advance(0)
+    eq(F.world().snapshotCalls, { 1, 2, 3 }, "撮り直さない")
+    eq(F.activeTimers(), 0, "最後の段の後は準備しない")
+    W.cycle(stages)
+    eq(W.isShown(), false)
+    -- 閉じたら準備は捨てる。また 1 段目から集め直す
+    W.cycle(stages); F.advance(0)
+    eq(calls, 2)
+end)
+
+test("winlist.cycle", "状態遷移", "準備の途中で押したら、準備できた分はその絵、残りは前の絵か灰色の板で出して続きを撮る。準備前に押したら今までどおり集める", function()
+    local W = fresh()
+    local A = F.newApp({ bundle = "com.example.a", name = "A" })
+    tsuWin(1, "t - Tsuzuri")
+    for id = 2, 4 do
+        F.addWindow({ app = A, id = id, title = "a" .. id, screen = 1, frame = { x = 0, y = 0, w = 800, h = 500 } })
+        F.world().snapshots[id] = "snap" .. id
+    end
+    local calls = 0
+    local stages = {
+        function() return W.windowsOf(isTsu) end,
+        function() calls = calls + 1; return W.windowsOf(function(app) return app:name() == "A" end) end,
+    }
+    W.cycle(stages)
+    F.world().onSnapshot = function(id) if id == 2 then hs.timer.doAfter(0, function() W.cycle(stages) end) end end
+    F.advance(0)
+    F.world().onSnapshot = nil
+    eq(calls, 1, "準備した窓をそのまま使う")
+    local c = shownCanvases()[1]
+    eq({ title(c, 1), title(c, 2), title(c, 3) }, { "a2", "a3", "a4" })
+    eq(F.world().snapshotCalls, { 1, 2, 3, 4 }, "2 は準備で撮った。残りは出した後で撮る")
+    eq({ c[2].image, c[2 + K].image, c[2 + 2 * K].image }, { "snap2", "snap3", "snap4" })
+    -- 準備の前 (1 段目の絵を撮る前) に押した
+    W = fresh()
+    tsuWin(1, "t - Tsuzuri")
+    F.addWindow({ app = A, id = 2, title = "a2", screen = 1, frame = { x = 0, y = 0, w = 800, h = 500 } })
+    calls = 0
+    W.cycle(stages); W.cycle(stages)
+    eq(calls, 1, "準備が無ければ押した時に集める")
+    eq(title(shownCanvases()[1], 1), "a2")
+end)
+
+test("winlist.cycle", "状態遷移", "1 段目で × で閉じた窓は、準備した次の段からも外す", function()
+    local W = fresh()
+    tsuWin(1); tsuWin(2)
+    local stages = { function() return W.windowsOf(isTsu) end, function() return W.windowsOf(isTsu) end }
+    W.cycle(stages); F.advance(0)
+    local c = shownCanvases()[1]
+    c._mouse(c, "mouseMove", "_canvas_", closeCenter(c, 1))
+    click(c, closeCenter(c, 1))
+    W.cycle(stages)
+    c = shownCanvases()[1]
+    eq({ #c, title(c, 1) }, { 1 + K, "w2 - Tsuzuri" }, "閉じた 1 は出さない")
 end)
 
 test("winlist.cycle", "状態遷移", "次の段の窓を集める間は前の段を出したまま (一瞬元の画面に戻らない)", function()

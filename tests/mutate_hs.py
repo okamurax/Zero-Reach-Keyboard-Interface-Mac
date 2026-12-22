@@ -40,7 +40,7 @@ TARGETS = {
     },
     "taskbar": {
         "file": "taskbar.lua",
-        "ranges": [(235, 235), (670, 688), (704, 844), (850, 858)],   # 844 まで: 通知の小窓、850〜: 時計
+        "ranges": [(247, 248), (694, 928), (930, 947)],   # ボタンの無効時間と件数の上限、928 まで: 通知の小窓、930〜: 時計
         "tests": ["test_taskbar.lua", "test_taskbar_defense.lua"],
     },
 }

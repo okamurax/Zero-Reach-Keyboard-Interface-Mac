@@ -7,6 +7,10 @@
 -- Spaces の監視を動かし続けるので使わない。押した時にだけ窓を集めて撮り、閉じたら全部捨てる
 -- (常駐する監視を持たない)。
 --
+-- 速く見せる工夫: 前に撮った絵を縮めて覚えておき、出した瞬間はそれを見せて裏で撮り直す。
+-- 段を出して撮り終えたら、次の段の窓を集めて撮っておき、次に押した時はそれをすぐ出す
+-- (準備は一覧を出している間だけ。閉じたら捨てる)。
+--
 -- 窓は今いる画面に並べる (Mission Control と同じ)。窓の無い画面は暗くするだけ。
 -- どの画面か分からない窓はマウスのある画面 (分からなければ主画面) に並べる。
 -- 窓をクリック: その窓を前に出して閉じる (隠れていれば unhide、最小化なら戻す)。
@@ -19,8 +23,15 @@ local DIM = { white = 0, alpha = 0.6 }
 local BORDER = { white = 1, alpha = 0.3 }
 local BORDER_HOVER = { red = 0.25, green = 0.55, blue = 1, alpha = 1 }
 local CLOSE_R = 11   -- 絵の左上の × の丸の半径
+local KEEP_W, KEEP_H = 640, 400   -- 覚えておく絵の大きさ (この中に縦横比のまま縮める)
+local KEEP_MAX = 60               -- 覚えておく絵の数。超えたら一番長く使っていない物から捨てる
 
-local state   -- 表示中だけ: { wins = 並べる窓, stage = 何段目, canvases = {...}, esc = hotkey, cells = { {win, canvas, thumb, border, imgEl, closeEl, closeBox}... }, hover = i, loader = 絵を撮るタイマー }
+local state   -- 表示中だけ: { wins = 並べる窓, stage = 何段目, canvases = {...}, esc = hotkey, cells = { {win, canvas, thumb, border, imgEl, closeEl, closeBox, fresh}... }, hover = i, loader = 絵を撮るタイマー, session }
+-- session: 1 段目を出してから閉じるまで段をまたいで持つ: { stages, shots = 窓 ID → 今回撮った絵, next = { stage, wins } (準備した次の段) }
+
+-- 前に撮った絵 (窓 ID → { img = 縮めた絵, used = 通し番号 })。次に出す時、撮り直すまでの間に見せる。
+-- メモリだけに持つ (ファイルには書かない。Hammerspoon の再読込で消える)
+local kept, keptSeq = {}, 0
 
 local function trimmed(s) return ((s or ""):gsub("[%s%c]+$", "")) end
 
@@ -127,23 +138,85 @@ end
 
 local render   -- 下で定義
 
--- 窓の絵を 1 枚ずつ撮って灰色の板と差し替える。撮るのは 1 枚 30ms ほどかかり、窓が 20 近いと
--- 0.5 秒を超えるので、先に枠と題だけで出し、1 枚ごとに処理を返す (その間もクリック・Esc が効く)。
--- 閉じたり並べ直したりすると state.cells が別の表になるので、そこで止まる
-local function loadSnapshots()
-    local cells, k = state.cells, 0
+local function imageElement(img, frame)
+    return { type = "image", image = img, frame = frame, imageScaling = "scaleProportionally" }
+end
+
+-- 覚えておく。撮ったままの絵は 1 枚数 MB〜数十 MB あるので、表に出さない canvas に縮めて描いて写し取る (1 枚 7ms ほど)
+local function keep(win, img)
+    local f = win:frame()
+    local t = M.fit({ x = 0, y = 0, w = KEEP_W, h = KEEP_H }, f and f.w, f and f.h)
+    local c = hs.canvas.new({ x = 0, y = 0, w = math.max(1, math.floor(t.w)), h = math.max(1, math.floor(t.h)) })
+    c[1] = { type = "image", image = img, imageScaling = "scaleProportionally" }
+    local small = c:imageFromCanvas()
+    c:delete()
+    if not small then return end
+    keptSeq = keptSeq + 1
+    kept[win:id()] = { img = small, used = keptSeq }
+    local n, oldest = 0, nil
+    for id, e in pairs(kept) do
+        n = n + 1
+        if not oldest or e.used < kept[oldest].used then oldest = id end
+    end
+    if n > KEEP_MAX then kept[oldest] = nil end
+end
+
+-- 1 枚撮って、今回撮った絵として持ち、縮めて覚えておく。撮れない窓 (最小化中など) は nil
+local function capture(win)
+    local id = win:id()
+    local img = id and hs.window.snapshotForID(id)
+    if not img then return nil end
+    state.session.shots[id] = img
+    keep(win, img)
+    return img
+end
+
+-- 1 枚ずつ処理を返しながら fn(i) を i = 1, 2, ... と呼ぶ。fn が false を返したら終える。
+-- 閉じたり並べ直したりすると state.cells が別の表になるので、そこで止まる (その間もクリック・Esc が効く)
+local function stepper(fn, after)
+    local cells, i = state.cells, 0
     local function step()
         if not state or state.cells ~= cells then return end
-        k = k + 1
-        local cell = cells[k]
-        if not cell then state.loader = nil; return end
-        local img = hs.window.snapshotForID(cell.win:id())
-        if img then
-            cell.canvas[cell.imgEl] = { type = "image", image = img, frame = cell.thumb, imageScaling = "scaleProportionally" }
+        i = i + 1
+        if fn(i) == false then
+            state.loader = nil
+            if after then after() end
+            return
         end
         state.loader = hs.timer.doAfter(0, step)
     end
     state.loader = hs.timer.doAfter(0, step)
+end
+
+-- 次の段を準備する: 窓を集めて、今回まだ撮っていない窓を撮っておく。次に押した時はそれをすぐ出す
+local function prepareNext()
+    local sess = state.session
+    local k = state.stage + 1
+    if not sess.stages[k] then return end
+    stepper(function(i)
+        if i == 1 then
+            if not sess.next then sess.next = { stage = k, wins = sess.stages[k]() } end
+            return true
+        end
+        local win = sess.next.wins[i - 1]
+        if not win then return false end
+        if win:id() and not sess.shots[win:id()] then capture(win) end
+    end)
+end
+
+-- 窓の絵を 1 枚ずつ撮って差し替える。撮るのは 1 枚 20〜40ms かかり、窓が 20 近いと 0.5 秒を超えるので、
+-- 先に枠と題 (と前に撮った絵) で出し、1 枚ごとに処理を返す。今回もう撮った窓 (fresh) は撮り直さない。
+-- 撮り終えたら次の段の準備に移る
+local function loadSnapshots()
+    local cells = state.cells
+    stepper(function(k)
+        local cell = cells[k]
+        if not cell then return false end
+        if not cell.fresh then
+            local img = capture(cell.win)
+            if img then cell.canvas[cell.imgEl] = imageElement(img, cell.thumb) end
+        end
+    end, prepareNext)
 end
 
 -- 選ぶ・閉じるはボタンを離した時 (mouseUp)。押した時に一覧を消すと、離す方がその下の窓に届き、
@@ -161,9 +234,12 @@ local function onMouse(canvas, msg, _, x, y)
         if cell and cell.closeBox and inside(cell.closeBox, x, y) then
             -- × : その窓を閉じ、残りで並べ直す (一覧は閉じない)。残りが無ければ一覧も閉じる
             cell.win:close()
-            for k, w in ipairs(state.wins) do
-                if w == cell.win then table.remove(state.wins, k); break end
+            for _, list in ipairs({ state.wins, state.session.next and state.session.next.wins or {} }) do
+                for k, w in ipairs(list) do
+                    if w == cell.win then table.remove(list, k); break end
+                end
             end
+            kept[cell.win:id()] = nil
             if #state.wins == 0 then return close() end
             clearCanvases()
             render()
@@ -210,8 +286,20 @@ render = function()
             local win = ws[i]
             local f = win:frame()
             local t = M.fit(cell, f and f.w, f and f.h)
-            -- 絵は後から 1 枚ずつ撮って差し替える (loadSnapshots)。それまでと、撮れない窓 (最小化中など) は灰色の板
-            c[#c + 1] = { type = "rectangle", action = "fill", fillColor = { white = 0.25, alpha = 0.9 }, frame = t }
+            -- 今回もう撮った絵があればそれ (fresh)。無ければ前に撮った絵を出しておき、後から撮り直して差し替える
+            -- (loadSnapshots)。どちらも無い窓と、撮れない窓 (最小化中など) は灰色の板
+            local id = win:id()
+            local shot = id and state.session.shots[id]
+            local old = not shot and id and kept[id]
+            if shot then
+                c[#c + 1] = imageElement(shot, t)
+            elseif old then
+                keptSeq = keptSeq + 1
+                old.used = keptSeq
+                c[#c + 1] = imageElement(old.img, t)
+            else
+                c[#c + 1] = { type = "rectangle", action = "fill", fillColor = { white = 0.25, alpha = 0.9 }, frame = t }
+            end
             local imgEl = #c
             c[#c + 1] = { type = "rectangle", action = "stroke", strokeColor = BORDER, strokeWidth = 1, frame = t }
             local border = #c
@@ -231,7 +319,7 @@ render = function()
             local closeBox = closable(win)
                 and { x = cx - CLOSE_R, y = cy - CLOSE_R, w = 2 * CLOSE_R, h = 2 * CLOSE_R } or nil
             state.cells[#state.cells + 1] = { win = win, canvas = c, thumb = t, border = border, imgEl = imgEl,
-                                              closeEl = closeEl, closeBox = closeBox }
+                                              closeEl = closeEl, closeBox = closeBox, fresh = shot ~= nil }
         end
     end
     for _, c in ipairs(state.canvases) do c:show() end
@@ -240,13 +328,18 @@ end
 
 -- 押すたびに次の段へ進む。stages[k]() はその段で並べる窓の配列を返す。窓の無い段は飛ばし、
 -- 最後の段の次 (または残りの段がどれも空) は閉じる。閉じていれば 1 段目から
+-- 前の段を出している間に次の段を準備してあれば (prepareNext)、集め直さずにそれを使う。
+-- 1 段目から閉じるまでを 1 回として、今回撮った絵は段をまたいで使う
 function M.cycle(stages)
     local from = state and state.stage or 0
+    local sess = state and state.session or { stages = stages, shots = {} }
     for k = from + 1, #stages do
-        local wins = stages[k]()   -- 集める間は前の段を出したまま (一瞬元の画面に戻らないように)
+        local ready = sess.next and sess.next.stage == k and sess.next.wins
+        sess.next = nil
+        local wins = ready or stages[k]()   -- 集める間は前の段を出したまま (一瞬元の画面に戻らないように)
         if #wins > 0 then
             close()
-            state = { wins = wins, stage = k, canvases = {}, cells = {} }
+            state = { wins = wins, stage = k, canvases = {}, cells = {}, session = sess }
             render()
             state.esc = hs.hotkey.bind({}, "escape", close)
             return

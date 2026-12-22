@@ -763,7 +763,11 @@ local function cards(c)
     local r = {}
     for i = 1, #c do
         local e = c[i]
-        if e.type == "rectangle" then
+        if e.type == "rectangle" and e.id == "toastButton" then
+            local b = r[#r].buttons or {}
+            b[#b + 1] = e.frame
+            r[#r].buttons = b
+        elseif e.type == "rectangle" then
             -- 四角は縁が切れないよう半画素内側に描いているので、小窓の範囲に戻す
             r[#r + 1] = { y = e.frame.y - 0.5, h = e.frame.h + 1, texts = {} }
         elseif e.type == "text" then
@@ -885,6 +889,145 @@ test("通知: 右上の × を押すと、その 1 件を onClick を呼ばず�
     eq(titles(c), { "一" }); eq(calls, { "二" })
     clickXY(1, 15, 30)        -- 下の境界 (y = 上端 + 30) は × の外 = 開く
     eq(#F.toastCanvases(), 0); eq(calls, { "二", "一" })
+end)
+
+test("通知: ボタン付きは本文の下に等分して並べ、小窓はその分だけ高い。ボタンを押すとその fn だけ 1 回呼んで消す", function()
+    local tb = boot()
+    local calls = {}
+    local function act(name) return { title = name, fn = function() calls[#calls + 1] = name end } end
+    tb.pushNotice({ kind = "claude", title = "許可待ち", text = "本文", onClick = function() calls[#calls + 1] = "開く" end,
+                    actions = { act("許可（今回だけ）"), act("拒否") } })
+    F.advance(0.7)   -- 出てすぐのボタンは効かない
+    local c = F.toastCanvases()[1]
+    local card = cards(c)[1]
+    eq(card.h, 70 + 8 + 26, "本文の下に 8 空けて高さ 26 のボタンの行")
+    eq(card.texts, { "Claude", card.texts[2], "許可待ち", "本文", "許可（今回だけ）", "拒否" })
+    local bw = (340 - 2 * 14 - 8) / 2
+    eq(card.buttons, {
+        { x = 14, y = card.y + card.h - 11 - 26, w = bw, h = 26 },
+        { x = 14 + bw + 8, y = card.y + card.h - 11 - 26, w = bw, h = 26 },
+    }, "左右の余白の内側に、間 8 で 2 つ。下の余白 11 の上")
+    local texts = F.elements(c, "text")
+    eq(texts[5].textAlignment, "center", "ボタンの字は真ん中")
+
+    local b = card.buttons
+    F.click(c, b[2].x + b[2].w, b[2].y + b[2].h)   -- 右下の角 (境界) は押せる
+    eq(calls, { "拒否" }, "onClick (開く) は呼ばない")
+    eq(#F.toastCanvases(), 0, "押した小窓は消える")
+
+    tb.pushNotice({ kind = "claude", title = "許可待ち", text = "本文", onClick = function() calls[#calls + 1] = "開く" end,
+                    actions = { act("許可（今回だけ）"), act("拒否") } })
+    F.advance(0.7)
+    c = F.toastCanvases()[1]
+    b = cards(c)[1].buttons
+    F.click(c, b[1].x + b[1].w + 4, b[1].y + 5)   -- ボタンの間は本体 = 開く
+    eq(calls, { "拒否", "開く" })
+
+    tb.pushNotice({ kind = "claude", title = "t", text = "", actions = { act("許可") } })
+    F.advance(0.7)
+    c = F.toastCanvases()[1]
+    b = cards(c)[1].buttons
+    eq(#b, 1); eq(b[1].w, 340 - 2 * 14, "1 つなら幅いっぱい")
+    F.click(c, b[1].x, b[1].y)   -- 左上の角
+    eq(calls, { "拒否", "開く", "許可" })
+
+    tb.pushNotice({ kind = "claude", title = "t", text = "", actions = { { title = "x", fn = function() error("boom") end } } })
+    F.advance(0.7)
+    c = F.toastCanvases()[1]
+    b = cards(c)[1].buttons
+    F.click(c, b[1].x + 1, b[1].y + 1)
+    eq(#F.toastCanvases(), 0, "fn が失敗しても消える")
+
+    tb.pushNotice({ kind = "claude", title = "t", text = "", onClick = function() calls[#calls + 1] = "開く" end,
+                    actions = { act("許可") } })
+    F.advance(0.7)
+    c = F.toastCanvases()[1]
+    F.click(c, 340 - 15, cards(c)[1].y + 15)
+    eq(#F.toastCanvases(), 0, "× で消える")
+    eq(calls, { "拒否", "開く", "許可" }, "× ではボタンも onClick も呼ばない")
+end)
+
+-- ボタン (許可・拒否) 付きの小窓を積む。押された物は calls に「許可1」のように入る
+local function pushAsk(tb, calls, n)
+    local function act(name) return { title = name, fn = function() calls[#calls + 1] = name .. n end } end
+    tb.pushNotice({ kind = "claude", title = tostring(n), text = "本文", onClick = function() calls[#calls + 1] = "開く" .. n end,
+                    actions = { act("許可"), act("拒否") } })
+end
+
+-- 一番下の小窓の「許可」の、画面上の位置
+local function allowPos(c)
+    local b = cards(c)[1].buttons[1]
+    return c._frame.x + b.x + 5, c._frame.y + b.y + 5
+end
+
+local function pressAt(sx, sy) local c = F.toastCanvases()[1]; F.press(c, sx - c._frame.x, sy - c._frame.y) end
+local function releaseAt(sx, sy) local c = F.toastCanvases()[1]; F.release(c, sx - c._frame.x, sy - c._frame.y) end
+local function clickAtScreen(sx, sy) pressAt(sx, sy); releaseAt(sx, sy) end
+
+test("通知: 「許可」をダブルクリックしても、詰めて同じ位置に来た次の小窓の「許可」は押されない。0.7 秒たてば押せる", function()
+    local tb, calls = boot(), {}
+    pushAsk(tb, calls, 1); pushAsk(tb, calls, 2)
+    F.advance(0.7)
+    local sx, sy = allowPos(F.toastCanvases()[1])
+    clickAtScreen(sx, sy)
+    eq(calls, { "許可2" })
+    F.advance(0.1)
+    clickAtScreen(sx, sy)
+    eq(calls, { "許可2" }, "2 回目は効かない")
+    eq(titles(F.toastCanvases()[1]), { "1" }, "小窓は残る (本体のクリックにもならない)")
+    F.advance(0.55)
+    clickAtScreen(sx, sy)
+    eq(calls, { "許可2" }, "0.65 秒ではまだ")
+    F.advance(0.1)
+    clickAtScreen(sx, sy)
+    eq(calls, { "許可2", "許可1" })
+end)
+
+test("通知: 押す直前・押している間に新しい小窓が割り込んでも、その「許可」は押されない", function()
+    local tb, calls = boot(), {}
+    pushAsk(tb, calls, 1)
+    F.advance(0.7)
+    local sx, sy = allowPos(F.toastCanvases()[1])
+    pushAsk(tb, calls, 2)
+    clickAtScreen(sx, sy)
+    eq(calls, {}, "押す直前に届いた")
+    F.advance(0.7)
+    pressAt(sx, sy)            -- 2 の「許可」の上で押し
+    pushAsk(tb, calls, 3)
+    F.advance(1)
+    releaseAt(sx, sy)          -- 離した時には 3 が同じ位置にいる
+    eq(calls, {}, "押している間に届いた")
+    eq(titles(F.toastCanvases()[1]), { "3", "2", "1" })
+end)
+
+test("通知: 動かなかった小窓のボタンはすぐ押せる (上の小窓が消えても、下の小窓の位置は変わらない)", function()
+    local tb, calls = boot(), {}
+    pushAsk(tb, calls, 1); pushAsk(tb, calls, 2)
+    F.advance(0.7)
+    local sx, sy = allowPos(F.toastCanvases()[1])
+    clickCard(F.toastCanvases()[1], 2)   -- 上の小窓の本体
+    clickAtScreen(sx, sy)
+    eq(calls, { "開く1", "許可2" })
+end)
+
+test("通知: 実行するのは離した時。押した時は消さず、別の場所で離したら何もしない", function()
+    local tb, calls = boot(), {}
+    pushAsk(tb, calls, 1)
+    F.advance(0.7)
+    local c = F.toastCanvases()[1]
+    local b = cards(c)[1].buttons
+    F.press(c, b[1].x + 5, b[1].y + 5)
+    eq({ #F.toastCanvases(), calls }, { 1, {} }, "押しただけでは消えない (離すのが下の窓に届かないように)")
+    F.release(c, b[2].x + 5, b[2].y + 5)
+    F.press(c, 100, 5); F.release(c, b[1].x + 5, b[1].y + 5)      -- 本体 → 許可
+    F.press(c, b[1].x + 5, b[1].y + 5); F.release(c, 100, -50)    -- 許可 → 小窓の外
+    F.press(c, 340 - 15, 15); F.release(c, 100, 5)                -- × → 本体
+    eq({ #F.toastCanvases(), calls }, { 1, {} })
+    F.world().mouse = { left = false, right = true }
+    F.press(c, 100, 5)
+    eq(#F.toastCanvases(), 1, "右クリックも離した時")
+    F.release(c, 100, 5)
+    eq({ #F.toastCanvases(), calls }, { 0, {} })
 end)
 
 test("通知: 長い題と本文は折り返して出す。本文は 10 行まで (超えた分は切れる。HS-S1 の修正)", function()

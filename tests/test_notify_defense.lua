@@ -111,12 +111,23 @@ hs = {
         return s
     end },
     application = { runningApplications = function() return world.apps end },
-    timer = { doEvery = function(sec, fn)
-        local t = { sec = sec, fn = fn, active = true }
-        function t.stop() t.active = false end
-        world.timers[#world.timers + 1] = t
-        return t
-    end },
+    timer = {
+        doEvery = function(sec, fn)
+            local t = { sec = sec, fn = fn, active = true }
+            function t.stop() t.active = false end
+            world.timers[#world.timers + 1] = t
+            return t
+        end,
+        -- 1 回だけのタイマー。検査が fire() で時間切れにする (切れたら active でなくなる)
+        doAfter = function(sec, fn)
+            local t = { sec = sec, fn = fn, active = true, once = true }
+            function t.stop() t.active = false end
+            function t.fire() if t.active then t.active = false; fn() end end
+            world.after = world.after or {}
+            world.after[#world.after + 1] = t
+            return t
+        end,
+    },
 }
 
 local function load()
@@ -1016,6 +1027,165 @@ test("notify.timer", "状態遷移", "ping は待ち受け中だけ送る (停�
     setAddress(ADDR); check()
     tick(20)
     eq(world.events, { 'send {"type":"ping"}' })
+    m.stop()
+end)
+
+------------------------------------------------------------------------
+-- ボタン (actions): 形の確かめ・押した後の知らせ・ack 待ち
+------------------------------------------------------------------------
+local AID = string.rep("c", 32)
+local ALLOW = { id = "allow", title = "許可（今回だけ）" }
+local DENY = { id = "deny", title = "拒否" }
+
+local function withActions(actions, id)
+    return body({ id = id == nil and AID or id or nil, kind = "claude", title = "許可待ち: 会話", text = "Bash", actions = actions })
+end
+
+local function buttonTitles(n)
+    if not n.actions then return nil end
+    local r = {}
+    for i, a in ipairs(n.actions) do r[i] = a.title end
+    return r
+end
+
+test("notify.actions", "同値分割", "正しい actions (1〜2 個) はボタンとして渡す。actions が無い通知は今までどおりボタン無し", function()
+    local m, s, _, h = started()
+    eq(call(s, "POST", "/notify", h, withActions({ ALLOW, DENY })), 200)
+    eq(buttonTitles(world.notices[1]), { "許可（今回だけ）", "拒否" }, "送られた順に、字はそのまま")
+    eq(call(s, "POST", "/notify", h, withActions({ DENY })), 200)
+    eq(buttonTitles(world.notices[2]), { "拒否" }, "1 個でもよい")
+    eq(call(s, "POST", "/notify", h, body({ id = AID, kind = "claude", title = "t", text = "x" })), 200)
+    eq(world.notices[3].actions, nil, "actions が無ければボタン無し")
+    eq(world.sounds, 3)
+    m.stop()
+end)
+
+test("notify.actions", "境界値", "形の違う actions は全部捨ててボタン無しで出す (400 にはしない)。id・title の長さは境界で分かれる", function()
+    local m, s, _, h = started()
+    local function ttl(n) return string.rep("字", n) end
+    local cases = {
+        -- { 説明, actions, 通知の id (nil なら AID), ボタンが付くか }
+        { "id 16 字", { { id = string.rep("a", 16), title = "t" } }, nil, true },
+        { "id 1 字", { { id = "a", title = "t" } }, nil, true },
+        { "title 10 字 (多バイト)", { { id = "a", title = ttl(10) } }, nil, true },
+        { "title 1 字", { { id = "a", title = "x" } }, nil, true },
+        { "id 17 字", { { id = string.rep("a", 17), title = "t" } }, nil, false },
+        { "id 空", { { id = "", title = "t" } }, nil, false },
+        { "id 大文字", { { id = "Allow", title = "t" } }, nil, false },
+        { "id 数字入り", { { id = "allow2", title = "t" } }, nil, false },
+        { "id 記号入り", { { id = "al_low", title = "t" } }, nil, false },
+        { "id が数", { { id = 1, title = "t" } }, nil, false },
+        { "id 無し", { { title = "t" } }, nil, false },
+        { "id 重複", { { id = "a", title = "t" }, { id = "a", title = "u" } }, nil, false },
+        { "title 11 字", { { id = "a", title = ttl(11) } }, nil, false },
+        { "title 空", { { id = "a", title = "" } }, nil, false },
+        { "title が数", { { id = "a", title = 1 } }, nil, false },
+        { "title 無し", { { id = "a" } }, nil, false },
+        { "片方だけ正しい", { ALLOW, { id = "DENY", title = "拒否" } }, nil, false },
+        { "3 個", { ALLOW, DENY, { id = "later", title = "後で" } }, nil, false },
+        { "0 個", {}, nil, false },
+        { "物 (配列でない)", { allow = ALLOW }, nil, false },
+        { "要素が文字列", { "allow" }, nil, false },
+        { "actions が文字列", "allow", nil, false },
+        { "actions が数", 2, nil, false },
+        { "通知の id 無し", { ALLOW }, false, false },
+        { "通知の id 31 字", { ALLOW }, string.rep("c", 31), false },
+    }
+    for i, cs in ipairs(cases) do
+        eq(call(s, "POST", "/notify", h, withActions(cs[2], cs[3])), 200, cs[1] .. ": 答え")
+        local n = world.notices[i]
+        ok(n, cs[1] .. ": 通知は出す")
+        eq(n.actions ~= nil, cs[4], cs[1] .. ": ボタン")
+    end
+    -- title の 1 字は UTF-8 の文字で数える。壊れた UTF-8 は捨てる
+    eq(call(s, "POST", "/notify", h, withActions({ { id = "a", title = "\255" } })), 200)
+    eq(world.notices[#world.notices].actions, nil, "壊れた UTF-8 の title")
+    m.stop()
+end)
+
+test("notify.actions", "状態遷移", "ボタンを押す → action を 1 回送る (窓は前に出さない) → 3 秒のうちに ack → 何も出さない", function()
+    local m, s, _, h = started()
+    world.apps = { fakeApp({ bundle = "com.parallels.winapp.u.h", wins = { { title = "x — Tsuzuri" } } }) }
+    call(s, "POST", "/notify", h, withActions({ ALLOW, DENY }))
+    world.events = {}
+    world.notices[1].actions[2].fn()
+    eq(world.events, { 'send {"type":"action","id":"' .. AID .. '","action":"deny"}' }, "送るだけで、窓には触らない")
+    eq(#world.after, 1); eq(world.after[1].sec, 3, "ack を 3 秒待つ")
+    eq(s.wsFn('{"type":"ack","id":"' .. AID .. '"}'), "", "答えは空")
+    eq(world.after[1].active, false, "ack で待つのをやめる")
+    world.after[1].fire()
+    eq(#world.notices, 1, "届かなかったは出さない")
+    m.stop()
+end)
+
+test("notify.actions", "状態遷移", "ack が来ないまま 3 秒 → 「Tsuzuri に届かなかった」を出す。ログは決まった 1 行だけ。押すと Tsuzuri を前に出すだけ", function()
+    local m, s, _, h = started()
+    call(s, "POST", "/notify", h, withActions({ ALLOW }))
+    local before = #world.logs
+    world.notices[1].actions[1].fn()
+    world.after[1].fire()
+    eq(#world.notices, 2)
+    local n = world.notices[2]
+    eq(n.kind, "claude"); eq(n.title, "Tsuzuri に届かなかった")
+    ok(n.text:find("答えていません"), "許可に答えていないと分かる")
+    eq(n.actions, nil, "ボタンは付けない")
+    eq(logsSince(before), { "[notify] no ack for an action" })
+    world.apps = { fakeApp({ bundle = "com.parallels.winapp.u.h", wins = { { title = "x — Tsuzuri" } } }) }
+    world.events = {}
+    n.onClick()
+    eq(world.events, { "focus x — Tsuzuri", "raise x — Tsuzuri" }, "click は送らない")
+    m.stop()
+end)
+
+test("notify.actions", "異常系", "違う ack (知らない id・形違い・壊れた JSON・ack 以外・2 回目) は読み捨てて空を返す。待ちは続く", function()
+    local m, s, _, h = started()
+    call(s, "POST", "/notify", h, withActions({ ALLOW }))
+    world.notices[1].actions[1].fn()
+    local t = world.after[1]
+    for _, msg in ipairs({ '{"type":"ack","id":"' .. string.rep("d", 32) .. '"}', '{"type":"ack"}',
+                           '{"type":"ack","id":1}', '{"type":"click","id":"' .. AID .. '"}',
+                           '["ack"]', '"ack"', "not json", "", '{"type":"ACK","id":"' .. AID .. '"}' }) do
+        eq(s.wsFn(msg), "", msg)
+        eq(t.active, true, msg .. ": まだ待つ")
+    end
+    eq(s.wsFn('{"type":"ack","id":"' .. AID .. '"}'), "")
+    eq(t.active, false)
+    eq(s.wsFn('{"type":"ack","id":"' .. AID .. '"}'), "", "2 回目も落ちない")
+    m.stop()
+end)
+
+test("notify.actions", "異常系", "待ち受けていない時に押す → 何も送らず (ためない)、3 秒後に届かなかったを出す。後でつながっても送らない", function()
+    local m, s, _, h = started()
+    call(s, "POST", "/notify", h, withActions({ ALLOW }))
+    setAddress(nil); check()
+    world.events = {}
+    world.notices[1].actions[1].fn()
+    eq(world.events, {}, "送らない")
+    world.after[1].fire()
+    eq(world.notices[2].title, "Tsuzuri に届かなかった")
+    setAddress(ADDR); check()
+    tick(20)
+    eq(world.events, { 'send {"type":"ping"}' }, "つながり直しても action は送らない")
+    m.stop()
+end)
+
+test("notify.actions", "状態遷移", "stop で ack 待ちも止める (止めた後に届かなかったは出ない)", function()
+    local m, s, _, h = started()
+    call(s, "POST", "/notify", h, withActions({ ALLOW }))
+    world.notices[1].actions[1].fn()
+    m.stop()
+    eq(world.after[1].active, false)
+end)
+
+test("notify.actions", "安全", "ボタン付きの通知でも、ログに題・本文・ボタンの字を出さない", function()
+    local m, s, _, h = started()
+    local before = #world.logs
+    call(s, "POST", "/notify", h, withActions({ ALLOW, DENY }))
+    world.notices[1].actions[1].fn()
+    world.after[1].fire()
+    for _, l in ipairs(logsSince(before)) do
+        ok(not l:find("許可") and not l:find("拒否") and not l:find("Bash") and not l:find(AID), "ログ: " .. l)
+    end
     m.stop()
 end)
 

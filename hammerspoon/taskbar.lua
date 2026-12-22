@@ -238,6 +238,13 @@ local TOAST_MARGIN  = 0    -- タスクバーの右端 (= 最大化した窓の�
 local TOAST_RADIUS  = 14
 local TOAST_X_SIZE  = 8    -- 右上の × の大きさ。時刻はその左に寄せる
 local TOAST_X_HIT   = 30   -- 小窓の右上のこの四方を押すと × (開かずに消す)
+local TOAST_BTN_H   = 26   -- 本文の下に並べるボタン (AI ターミナルの許可に答える物) の高さ
+local TOAST_BTN_GAP = 8    -- 本文とボタンの間、ボタンどうしの間
+local TOAST_BTN_BG  = { white = 1.0, alpha = 0.12 }
+-- 小窓が出た・動いた直後のこの秒数は、その小窓のボタンを効かせない。消えた分だけ詰めるので、ダブルクリックの
+-- 2 回目が次の小窓の「許可」に当たる。押す直前に届いた小窓が割り込んだ時も、見ていない物を許可してしまう。
+-- ダブルクリックの間隔 (0.5 秒) より長くする
+local TOAST_BTN_GUARD = 0.7
 local NOTICE_MAX    = 100  -- これを超えたら古い物から捨てる (捨てたことだけログに残す)
 local TOAST_BG      = { red = 0.17, green = 0.17, blue = 0.18, alpha = 0.96 }
 local TOAST_EDGE    = { white = 1.0, alpha = 0.10 }
@@ -719,6 +726,40 @@ end
 
 local dismissNotice, clearNotices   -- 小窓のクリックから呼ぶ (下で定義)
 
+-- 小窓の canvas の中の (x, y) にある物: 小窓と、その中の場所 (ボタンの番号 / "x" / "body")。無ければ nil
+local function toastHit(bar, x, y)
+    for _, t in ipairs(bar.toasts or {}) do
+        if y >= t.y1 and y <= t.y2 then
+            for k, b in ipairs(t.buttons) do
+                if x >= b.x and x <= b.x + b.w and y >= b.y and y <= b.y + b.h then return t, k end
+            end
+            return t, (x >= TOAST_W - TOAST_X_HIT and y < t.y1 + TOAST_X_HIT) and "x" or "body"
+        end
+    end
+end
+
+-- 押した場所を覚え、離した時も同じ小窓の同じ場所なら実行する。押した時に消すと、離す方がその下の窓に届いて
+-- その窓が前に出ることがある (winlist.lua の onMouse と同じ)。押している間に小窓が動いた時も何もしない
+local function onToastMouse(bar, msg, x, y)
+    if msg == "mouseDown" then
+        bar.toastPressed = nil
+        -- 左右の別は離した時には分からないので、ここで見る
+        if hs.eventtap.checkMouseButtons().right then bar.toastPressed = { right = true }; return end
+        local t, part = toastHit(bar, x, y)
+        if not t then return end
+        if type(part) == "number" and hs.timer.secondsSinceEpoch() - t.since < TOAST_BTN_GUARD then return end
+        bar.toastPressed = { seq = t.seq, part = part }
+    elseif msg == "mouseUp" then
+        local p = bar.toastPressed
+        bar.toastPressed = nil
+        if not p then return end
+        if p.right then clearNotices(); return end
+        local t, part = toastHit(bar, x, y)
+        if not t or t.seq ~= p.seq or part ~= p.part then return end
+        dismissNotice(t.seq, part ~= "body", type(part) == "number" and part or nil)
+    end
+end
+
 -- 1画面分の小窓を描く。小窓をまとめて1枚の canvas に載せ、その canvas は積んだ高さぶんだけにする
 -- (余白まで覆うと、その下の窓がクリックできなくなるため)。
 local function renderToasts(bar)
@@ -741,6 +782,7 @@ local function renderToasts(bar)
         local titleLines = wrappedLines(n.title, textW, F.title)
         local bodyLines = math.min(wrappedLines(n.text, textW, F.body), TOAST_BODY_MAX_LINES)
         local h = TOAST_PAD_Y + metaH + TOAST_HEAD_GAP + titleH * titleLines + bodyH * bodyLines + TOAST_PAD_Y
+        if n.actions then h = h + TOAST_BTN_GAP + TOAST_BTN_H end
         local need = total + h + (#cards > 0 and TOAST_GAP or 0)
         if need > avail then break end
         cards[#cards + 1] = { n = n, h = h, titleLines = titleLines, bodyLines = bodyLines }
@@ -761,26 +803,19 @@ local function renderToasts(bar)
         c:behavior({ "canJoinAllSpaces", "stationary" })
         c:clickActivating(false)
         c:mouseCallback(function(_, msg, _, x, y)
-            if msg ~= "mouseDown" then return end
-            local ok, err = pcall(function()
-                if hs.eventtap.checkMouseButtons().right then clearNotices(); return end
-                for _, t in ipairs(bar.toasts or {}) do
-                    if y >= t.y1 and y <= t.y2 then
-                        local onX = x >= TOAST_W - TOAST_X_HIT and y < t.y1 + TOAST_X_HIT
-                        dismissNotice(t.seq, onX)
-                        return
-                    end
-                end
-            end)
+            local ok, err = pcall(onToastMouse, bar, msg, x, y)
             if not ok then hs.printf("[taskbar] toast click failed: %s", err) end
         end)
-        c:canvasMouseEvents(true, false, false, false)
+        c:canvasMouseEvents(true, true, false, false)
         bar.toastCanvas = c
     else
         c:frame(frame)
     end
 
     c:replaceElements()
+    local before = {}   -- 前に描いた時の、小窓ごとの画面上の位置と、そこに来た時刻
+    for _, t in ipairs(bar.toasts or {}) do before[t.seq] = t end
+    local now = hs.timer.secondsSinceEpoch()
     bar.toasts = {}
     -- canvas の中の y は上が 0。一番新しい物 (cards[1]) を一番下に置く
     local function text(str, color, f, frame, align)
@@ -827,7 +862,24 @@ local function renderToasts(bar)
         if card.bodyLines > 0 then
             text(n.text, TOAST_TEXT, F.body, { x = x, y = ty, w = textW, h = bodyH * card.bodyLines })
         end
-        bar.toasts[#bar.toasts + 1] = { seq = n.seq, y1 = y, y2 = y + card.h }
+        -- ボタンは小窓の下端に、幅を等分して横に並べる。字は上下の真ん中に置く (canvas の字は上寄せしかない)
+        local buttons = {}
+        if n.actions then
+            local k = #n.actions
+            local bw = (textW - TOAST_BTN_GAP * (k - 1)) / k
+            local by = y + card.h - TOAST_PAD_Y - TOAST_BTN_H
+            for i, a in ipairs(n.actions) do
+                local b = { x = x + (bw + TOAST_BTN_GAP) * (i - 1), y = by, w = bw, h = TOAST_BTN_H }
+                c[#c + 1] = { id = "toastButton", type = "rectangle", action = "fill", fillColor = TOAST_BTN_BG,
+                              roundedRectRadii = { xRadius = 6, yRadius = 6 }, frame = b }
+                text(a.title, TOAST_TITLE, F.body,
+                     { x = b.x, y = by + math.floor((TOAST_BTN_H - bodyH) / 2), w = bw, h = bodyH }, "center")
+                buttons[i] = b
+            end
+        end
+        local old, top = before[n.seq], frame.y + y
+        bar.toasts[#bar.toasts + 1] = { seq = n.seq, y1 = y, y2 = y + card.h, buttons = buttons,
+                                        top = top, since = old and old.top == top and old.since or now }
     end
     c:show()
     bar.toastSig = sig
@@ -837,12 +889,14 @@ local function renderAllToasts()
     for _, bar in pairs(bars) do renderToasts(bar) end
 end
 
--- n = { kind = "schedule|mail|mattermost|claude", title = 文字列, text = 文字列, onClick = 関数 (無くてもよい) }
--- onClick は小窓を左クリックした時に、小窓を消す前に呼ぶ (× と右クリックの全消しでは呼ばない)
+-- n = { kind = "schedule|mail|mattermost|claude", title = 文字列, text = 文字列, onClick = 関数 (無くてもよい),
+--       actions = { { title = 文字列, fn = 関数 }, ... } (無くてもよい。1〜2 個) }
+-- onClick は小窓を左クリックした時に、小窓を消す前に呼ぶ (×・ボタン・右クリックの全消しでは呼ばない)。
+-- ボタンを押したら、onClick の代わりにそのボタンの fn を 1 回呼んで小窓を消す
 function M.pushNotice(n)
     noticeSeq = noticeSeq + 1
     notices[#notices + 1] = {
-        seq = noticeSeq, kind = n.kind, title = n.title, text = n.text, onClick = n.onClick,
+        seq = noticeSeq, kind = n.kind, title = n.title, text = n.text, onClick = n.onClick, actions = n.actions,
         at = os.date("%H:%M", math.floor(hs.timer.secondsSinceEpoch())),   -- 届いた時刻
     }
     if #notices > NOTICE_MAX then
@@ -852,13 +906,14 @@ function M.pushNotice(n)
     renderAllToasts()
 end
 
--- quiet が真 (× を押した) なら onClick を呼ばずに消すだけ
-dismissNotice = function(seq, quiet)
+-- quiet が真 (× を押した) なら onClick を呼ばずに消すだけ。action (ボタンの番号) があれば、そのボタンの fn を呼ぶ
+dismissNotice = function(seq, quiet, action)
     for i, n in ipairs(notices) do
         if n.seq == seq then
             table.remove(notices, i)
-            if n.onClick and not quiet then
-                local ok, err = pcall(n.onClick)
+            local fn = action and n.actions[action].fn or (not quiet and n.onClick)
+            if fn then
+                local ok, err = pcall(fn)
                 if not ok then hs.printf("[taskbar] notice click failed: %s", err) end
             end
             break

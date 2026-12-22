@@ -8,14 +8,20 @@
 -- Parallels の「Mac をこのネットワークに接続」を外して運用する。そのアドレスは Mac に無い。
 --   POST /notify
 --   X-Zero-Reach-Token: 合言葉 / X-Zero-Reach-Version: 1
---   中身: {"id":"…","kind":"schedule|mail|mattermost|claude","title":"…","text":"…"} (知らない項目は読み飛ばす)
+--   中身: {"id":"…","kind":"schedule|mail|mattermost|claude","title":"…","text":"…",
+--          "actions":[{"id":"allow","title":"許可（今回だけ）"},{"id":"deny","title":"拒否"}]}
+--         (知らない項目は読み飛ばす。actions は無くてよい。形が違う actions は捨ててボタン無しで出す: parseActions)
 --   答え: 200 "ok" / 401 合言葉違い / 409 版違い / 400 中身の誤り / 404 それ以外の行き先
 --
 -- 小窓を押したら Tsuzuri の窓を前に出し、つなぎっぱなしの WebSocket で Tsuzuri に知らせる。
+-- 小窓のボタンを押したら、窓は前に出さずに知らせ、Tsuzuri の ack を待つ。
 --   GET /events?token=合言葉 (WebSocket、テキストのフレーム。行き先の文字列が完全に一致した時だけつながる。
 --   合言葉違いや版違いは 404。hs.httpserver はつなぐ時の頭を見せてくれないので、合言葉は行き先に入れる)
 --   こちら → Tsuzuri: {"type":"click","id":"…"} (押された通知の id。id が無い・形が違う通知は送らない)
+--                     {"type":"action","id":"…","action":"allow"} (押されたボタン。通知 1 件につき 1 回)
 --                     {"type":"ping"} を PING_SEC ごと
+--   Tsuzuri → こちら: {"type":"ack","id":"…"} (action を受け取った印。ACK_SEC のうちに来なければ
+--                     「Tsuzuri に届かなかった」の小窓を出す)。ほかは読み捨てて、答えは空のフレーム
 -- hs.httpserver の作りによる制約: 知らせが届くのは最後につないだ 1 本だけ。相手から Ping / Pong / Close の
 -- フレームが来ると何も返さずに線を切る (Tsuzuri は自分から Ping を出さない設定にしてある)。
 --
@@ -41,8 +47,11 @@ local SOUND     = "Glass"
 local KINDS     = { schedule = true, mail = true, mattermost = true, claude = true }   -- claude: AI ターミナルの許可待ち
 local PING_SEC  = 20
 local WINAPP    = "^com%.parallels%.winapp%."   -- コヒーレンスの Windows アプリ (bundleID は exe パスの MD5)
+local ACK_SEC   = 3    -- ボタンの知らせを送ってから、Tsuzuri の ack を待つ秒数
+local ACTION_TITLE_MAX = 10   -- ボタンの字の上限 (小窓に 2 つ並べて収まる長さ)
 
 local server, address, checkTimer, pingTimer, token, onNotice   -- address: 今待ち受けているアドレス
+local pending = {}   -- 通知の id → ack 待ちのタイマー
 
 local function newToken()
     local f = assert(io.open("/dev/urandom", "rb"))
@@ -83,6 +92,54 @@ local function clicked(id)
     if id and server then server:send(string.format('{"type":"click","id":"%s"}', id)) end
 end
 
+-- ボタンの一覧を確かめる。1〜2 個で、id は英小文字 1〜16 字・重複なし、title は 1〜ACTION_TITLE_MAX 字。
+-- どこか 1 つでも違えば、ボタン全部を捨てる (通知はボタン無しで出す)。通知の id が無ければ返す先が無いので捨てる
+local function parseActions(a, id)
+    if not id or type(a) ~= "table" then return nil end
+    local count = 0
+    for k in pairs(a) do
+        if math.type(k) ~= "integer" then return nil end   -- 物 ({...}) は配列でない
+        count = count + 1
+    end
+    if count < 1 or count > 2 or count ~= #a then return nil end
+    local r, seen = {}, {}
+    for i, x in ipairs(a) do
+        if type(x) ~= "table" or type(x.id) ~= "string" or not x.id:match("^[a-z]+$") or #x.id > 16
+            or seen[x.id] or type(x.title) ~= "string" then
+            return nil
+        end
+        local len = utf8.len(x.title)
+        if not len or len < 1 or len > ACTION_TITLE_MAX then return nil end
+        seen[x.id] = true
+        r[i] = { id = x.id, title = x.title }
+    end
+    return r
+end
+
+-- ボタンが押された。Tsuzuri に 1 回だけ送り、ACK_SEC のうちに ack が来なければ「届かなかった」を出す。
+-- つながっているかは hs.httpserver から分からない (切れていても send は黙って捨てる) ので、ack で確かめる。
+-- ためて後で送ることはしない (古い許可に答えないため)
+local function acted(id, action)
+    if server then server:send(string.format('{"type":"action","id":"%s","action":"%s"}', id, action)) end
+    if pending[id] then pending[id]:stop() end
+    pending[id] = hs.timer.doAfter(ACK_SEC, function()
+        pending[id] = nil
+        hs.printf("[notify] no ack for an action")
+        onNotice({ kind = "claude", title = "Tsuzuri に届かなかった",
+                   text = "許可には答えていません。Tsuzuri で会話を開いて答えてください。", onClick = raiseTsuzuri })
+    end)
+end
+
+-- Tsuzuri → こちら: {"type":"ack","id":"…"} だけ読む。ほかは読み捨てる。答えは空 (hs.httpserver は 1 通ごとに答えを返す作り)
+local function received(msg)
+    local ok, m = pcall(hs.json.decode, msg or "")
+    if ok and type(m) == "table" and m.type == "ack" and type(m.id) == "string" and pending[m.id] then
+        pending[m.id]:stop()
+        pending[m.id] = nil
+    end
+    return ""
+end
+
 -- 1 件の頼みをさばく。答えの中身と番号を返す (検査から直接呼べるよう外に出す)
 function M.handle(method, path, headers, body)
     if method ~= "POST" or path ~= "/notify" then return "not found", 404 end
@@ -94,7 +151,15 @@ function M.handle(method, path, headers, body)
         return "bad body", 400
     end
     local id = type(n.id) == "string" and #n.id == 32 and n.id:match("^%w+$") and n.id or nil
-    onNotice({ kind = n.kind, title = n.title, text = n.text, onClick = function() clicked(id) end })
+    local notice = { kind = n.kind, title = n.title, text = n.text, onClick = function() clicked(id) end }
+    local actions = parseActions(n.actions, id)
+    if actions then
+        notice.actions = {}
+        for i, a in ipairs(actions) do
+            notice.actions[i] = { title = a.title, fn = function() acted(id, a.id) end }
+        end
+    end
+    onNotice(notice)
     local sound = hs.sound.getByName(SOUND)
     if sound then sound:play() end
     return "ok", 200
@@ -143,8 +208,7 @@ local function check()
         if code ~= 200 then hs.printf("[notify] rejected %d", code) end
         return text, code, {}
     end)
-    -- Tsuzuri からは何も送ってこない。来ても答えは空 (hs.httpserver は 1 通ごとに答えを返す作り)
-    s:websocket("/events?token=" .. token, function() return "" end)
+    s:websocket("/events?token=" .. token, received)
     s:start()
     local port = s:getPort()
     if not port or port == 0 then
@@ -175,6 +239,7 @@ end
 function M.stop()
     if checkTimer then checkTimer:stop(); checkTimer = nil end
     if pingTimer then pingTimer:stop(); pingTimer = nil end
+    for id, t in pairs(pending) do t:stop(); pending[id] = nil end
     stopServer()
 end
 

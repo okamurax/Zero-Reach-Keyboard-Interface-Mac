@@ -74,7 +74,7 @@ local function internals(tb)
         strip = upvalue(labelFor, "stripAppSegment"),
         clockText = upvalue(renderBar, "clockText"),
         wrappedLines = upvalue(renderToasts, "wrappedLines"),
-        dismissNotice = upvalue(renderToasts, "dismissNotice"),
+        dismissNotice = upvalue(upvalue(renderToasts, "onToastMouse"), "dismissNotice"),
         notices = function() return upvalue(tb.pushNotice, "notices") end,
     }
 end
@@ -883,12 +883,15 @@ test("taskbar.layout", "異常系", "文字を測る canvas が作れない環�
     ok(okRun, tostring(err))
 end)
 
-test("taskbar.toast", "同値分割", "小窓の上の mouseDown 以外 (mouseUp など) は無視", function()
+test("taskbar.toast", "同値分割", "小窓の上で、押さずに離しただけ (mouseUp) や、押す・離す以外は無視", function()
     local tb = boot()
     tb.pushNotice({ kind = "mail", title = "一", text = "x" })
     local c = F.toastCanvases()[1]
     c._mouse(c, "mouseUp", 1, 100, 10)
     c._mouse(c, "mouseEnter", 1, 100, 10)
+    c._mouse(c, "mouseDown", 1, 100, -5)   -- 小窓の外で押して中で離す
+    c._mouse(c, "mouseUp", 1, 100, 10)
+    eq(hasLog("toast click failed"), false, "エラーにもならない")
     eq(#internals(tb).notices(), 1, "消えていない")
     eq(#F.toastCanvases(), 1)
     eq(c._deleted, false)
@@ -936,11 +939,11 @@ test("taskbar.toast", "状態遷移", "小窓は中身が変わらなければ�
     eq(c._replaceCalls, n + 1, "積めば描き直す")
 end)
 
-test("taskbar.toast", "同値分割", "小窓とバーは押しても Hammerspoon を前に出さない。小窓は mouseDown だけ、バーは mouseDown と mouseUp を受ける", function()
+test("taskbar.toast", "同値分割", "小窓とバーは押しても Hammerspoon を前に出さない。小窓もバーも mouseDown と mouseUp を受ける", function()
     local tb = boot()
     tb.pushNotice({ kind = "mail", title = "t", text = "x" })
     local c, b = F.toastCanvases()[1], F.bars()[1]
-    eq({ c._clickActivating, c._mouseEvents }, { false, { true, false, false, false } })
+    eq({ c._clickActivating, c._mouseEvents }, { false, { true, true, false, false } })
     eq({ b._clickActivating, b._mouseEvents }, { false, { true, true, false, false } })
 end)
 
