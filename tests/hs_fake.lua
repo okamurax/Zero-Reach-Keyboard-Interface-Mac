@@ -75,6 +75,8 @@ function F.reset()
         mousePos = { x = 0, y = 0 }, mouseMoves = {},
         mouseScreen = nil,       -- hs.mouse.getCurrentScreen の答え (画面 id。nil なら nil を返す)
         snapshots = {},          -- 窓 id -> 画像トークン (hs.window.snapshotForID。無ければ nil = 撮れない)
+        snapshotCalls = {},      -- snapshotForID に渡された窓 id の順
+        onSnapshot = nil,        -- 撮る時に呼ぶ関数 (撮っている途中で閉じる検査用)
         hotkeys = {}, urlEvents = {}, reloads = 0, tasks = {}, menus = {}, pasteboard = {},
         taps = {}, images = {}, tmpDir = "/nonexistent-fake-tmp/",
         windowTimeoutResult = true,
@@ -623,7 +625,11 @@ F.hs.application.runningApplications = function()
     end
     return r
 end
-F.hs.window.snapshotForID = function(id) return world.snapshots[id] end
+F.hs.window.snapshotForID = function(id)
+    world.snapshotCalls[#world.snapshotCalls + 1] = id
+    if world.onSnapshot then world.onSnapshot(id) end
+    return world.snapshots[id]
+end
 
 F.hs.task = { new = function(path, cb, args)
     local t = { path = path, cb = cb, args = args, started = false }

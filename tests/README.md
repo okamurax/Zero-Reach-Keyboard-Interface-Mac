@@ -29,7 +29,7 @@ DownloadsShelf のアプリ全体の型の確認 (ビルドはしない):
 cd downloads-shelf
 SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk swiftc -typecheck -parse-as-library \
   DownloadsShelf.swift FilerPane.swift ShelfLogic.swift TransferFiles.swift RenameFile.swift \
-  $(ls ../../MovieCutter/Sources/MovieCutter/*.swift | grep -v main.swift)
+  CutterView.swift PlayerView.swift VideoTrimmer.swift
 ```
 
 ## ファイル

@@ -10,7 +10,7 @@
 //   その右 (シェルフの左) にファイラーが 2 つ (FilerPane.swift)
 // - 列 (左の列・左ファイラー・右ファイラー・シェルフ) の仕切りは左右に動かせ、位置は UserDefaults に残す。
 //   窓の大きさを変えた時はシェルフが伸び縮みする。2 つのファイラーの間の仕切りをダブルクリックすると右の幅を左に揃える
-//   (動画は MovieCutter の切り出し画面。クリックしてから外をクリックするまで ← → ↑ ↓ / Space はそちらが受ける)
+//   (動画は切り出し画面 CutterView。クリックしてから外をクリックするまで ← → ↑ ↓ / Space はそちらが受ける)
 // - 名前の下にファイルサイズ (Finder と同じ表記)
 // - 名前は文字単位で折り返す (サムネイル 3 行・リスト 2 行まで)。それでも入らない長い名前だけ真ん中を … で詰め、
 //   ホバーでフルネームを出す
@@ -43,7 +43,7 @@ import AppKit
 import Carbon.HIToolbox
 import QuickLookThumbnailing
 import Quartz   // QLPreviewView (左下のプレビュー欄)
-import SwiftUI  // 動画のプレビュー欄 (MovieCutter の CutterView)
+import SwiftUI  // 動画のプレビュー欄 (CutterView)
 import WebKit   // ターミナルの画面 (xterm.js)
 
 let home = FileManager.default.homeDirectoryForCurrentUser
@@ -791,7 +791,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
     var columns: ColumnSplitView!   // 左の列・左ファイラー・右ファイラー・シェルフ。仕切りは動かせる
     var placed = false              // 窓の位置・大きさと列の仕切りを戻したか (初めて出す時に 1 回だけ)
     let preview = QLPreviewView(frame: .zero, style: .normal)!   // 選択が 1 つの時、その中身を出す
-    // 動画の時はプレビュー欄を MovieCutter の切り出し画面 (CutterView) に差し替える。preview と同じ場所に重ねる
+    // 動画の時はプレビュー欄を切り出し画面 (CutterView) に差し替える。preview と同じ場所に重ねる
     let cutterBox = NSView()
     var cutterHost: NSHostingView<AnyView>?
     var previewURL: URL?
@@ -1605,7 +1605,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
     // 選択が変わるたびに呼ばれる (updateTrashButton 経由・ファイラーの選択から)。ファイラーでファイルを 1 つ選んでいればそれ、
     // 無ければシェルフの選択が 1 つの時だけ出し、複数・無しなら空にする。
     // 同じファイルのままなら差し替えない (フォルダの再読込のたびに動画が頭に戻る・ちらつくのを防ぐ)
-    // 動画は QuickLook ではなく CutterView (../../MovieCutter のソースを build.sh で直接ビルドに含めている) で出す
+    // 動画は QuickLook ではなく CutterView (CutterView.swift。MovieCutter から取り込んだ物) で出す
     func updatePreview() {
         let url = filerPick ?? renameTarget
         guard url != previewURL else { return }

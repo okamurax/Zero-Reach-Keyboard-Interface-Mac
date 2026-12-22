@@ -52,6 +52,12 @@ end
 
 local function center(r) return r.x + r.w / 2, r.y + r.h / 2 end
 
+-- 押して離す (選ぶ・閉じるのは離した時)
+local function click(c, x, y)
+    c._mouse(c, "mouseDown", "_canvas_", x, y)
+    c._mouse(c, "mouseUp", "_canvas_", x, y)
+end
+
 -- 表示中の窓 i の絵の枠 (要素の並び: 1 = 背景、窓ごとに 絵 (または灰色の板)・枠線・題・× の丸・× の線 2 本)
 local K = 6
 local function thumb(c, i) return c[2 + (i - 1) * K].frame end
@@ -171,13 +177,17 @@ test("winlist.toggle", "状態遷移", "出す: 窓のある画面に、暗い�
     eq(main._frame, MAIN); eq(other._frame, OTHER)
     for _, c in ipairs(cs) do
         eq(c._level, 102, "overlay"); eq(c._clickActivating, false)
-        eq(c._mouseEvents, { true, false, false, true }, "押した時と動いた時を受ける")
+        eq(c._mouseEvents, { true, true, false, true }, "押した時・離した時・動いた時を受ける")
         eq({ c[1].type, c[1].action }, { "rectangle", "fill" })
     end
     eq(#other, 1, "窓の無い画面は背景だけ")
     eq(#main, 1 + 2 * K)
-    eq({ main[2].type, main[2].image }, { "image", "snap1" })
-    eq({ main[2 + K].type, main[2 + K].action }, { "rectangle", "fill" }, "撮れない窓は灰色の板")
+    eq({ main[2].type, main[2 + K].type }, { "rectangle", "rectangle" }, "出した時はまだ灰色の板 (絵は後から)")
+    eq(F.world().snapshotCalls, {}, "出す前には撮らない")
+    F.advance(0)
+    eq({ main[2].type, main[2].image }, { "image", "snap1" }, "撮れた窓は絵に差し替える")
+    eq({ main[2 + K].type, main[2 + K].action }, { "rectangle", "fill" }, "撮れない窓は灰色の板のまま")
+    eq(F.world().snapshotCalls, { 1, 2 }, "並べた順に 1 枚ずつ")
     eq({ border(main, 1).action, border(main, 1).strokeWidth }, { "stroke", 1 })
     eq({ title(main, 1), title(main, 2) }, { "a - Tsuzuri", "b - Tsuzuri" })
     eq(closeActions(main, 1), { "skip", "skip", "skip" }, "× は載るまで描かない")
@@ -191,7 +201,7 @@ test("winlist.toggle", "状態遷移", "窓をクリック: 全部閉じて Esc 
     W.toggle(isTsu)
     local cs = shownCanvases()
     local x, y = center(thumb(cs[1], 2))
-    cs[1]._mouse(cs[1], "mouseDown", "_canvas_", x, y)
+    click(cs[1], x, y)
     TSU.hidden = false
     eq(W.isShown(), false)
     eq(#shownCanvases(), 0); eq(cs[1]._deleted, true); eq(cs[2]._deleted, true)
@@ -210,7 +220,7 @@ test("winlist.toggle", "判定表", "窓以外をクリック (絵の外・題�
         W.toggle(isTsu)
         local cs = shownCanvases()
         local c = cs[case[2]]
-        c._mouse(c, "mouseDown", "_canvas_", case[3](c, cs[1]))
+        click(c, case[3](c, cs[1]))
         eq(W.isShown(), false, case[1])
         eq(#shownCanvases(), 0, case[1])
         eq(F.world().actions, {}, case[1])
@@ -265,7 +275,7 @@ test("winlist.toggle", "同値分割", "窓はそれぞれ今いる画面に並�
     eq({ border(cs[2], 1).strokeWidth, border(cs[2], 2).strokeWidth, border(cs[1], 1).strokeWidth }, { 1, 4, 1 })
     cs[1]._mouse(cs[1], "mouseMove", "_canvas_", center(thumb(cs[1], 1)))
     eq({ border(cs[2], 2).strokeWidth, border(cs[1], 1).strokeWidth }, { 1, 4 }, "画面をまたいで移っても前の枠は戻る")
-    cs[2]._mouse(cs[2], "mouseDown", "_canvas_", center(thumb(cs[2], 2)))
+    click(cs[2], center(thumb(cs[2], 2)))
     eq(W.isShown(), false)
     eq(F.world().actions, { { "focus", 3 }, { "raise", 3 } })
 end)
@@ -292,7 +302,7 @@ test("winlist.toggle", "異常系", "出した後で窓が閉じられていて�
     W.toggle(isTsu)
     w.gone = true   -- application() が nil を返す
     local c = shownCanvases()[1]
-    c._mouse(c, "mouseDown", "_canvas_", center(thumb(c, 1)))
+    click(c, center(thumb(c, 1)))
     eq(W.isShown(), false)
     eq(F.world().actions, { { "focus", 1 }, { "raise", 1 } })
 end)
@@ -303,7 +313,7 @@ test("winlist.close", "状態遷移", "× を押すとその窓を閉じ、一�
     W.toggle(isTsu)
     local c = shownCanvases()[1]
     c._mouse(c, "mouseMove", "_canvas_", closeCenter(c, 1))
-    c._mouse(c, "mouseDown", "_canvas_", closeCenter(c, 1))
+    click(c, closeCenter(c, 1))
     eq(F.world().actions, { { "close", 1 } }, "閉じるだけで、ほかの窓は前に出さない")
     eq(W.isShown(), true)
     eq(c._deleted, true, "古い canvas は捨てて描き直す")
@@ -316,10 +326,10 @@ test("winlist.close", "状態遷移", "× を押すとその窓を閉じ、一�
     eq(#escKeys(), 1)
 
     cs[1]._mouse(cs[1], "mouseMove", "_canvas_", closeCenter(cs[1], 1))
-    cs[1]._mouse(cs[1], "mouseDown", "_canvas_", closeCenter(cs[1], 1))
+    click(cs[1], closeCenter(cs[1], 1))
     cs = shownCanvases()
     eq({ #cs[1], #cs[2] }, { 1, 1 + K }, "窓が無くなった画面は暗いだけ")
-    cs[2]._mouse(cs[2], "mouseDown", "_canvas_", closeCenter(cs[2], 1))
+    click(cs[2], closeCenter(cs[2], 1))
     eq(F.world().actions, { { "close", 1 }, { "close", 2 }, { "close", 3 } })
     eq({ W.isShown(), #shownCanvases(), #escKeys() }, { false, 0, 0 }, "最後の 1 つで一覧も閉じる")
 end)
@@ -339,7 +349,7 @@ test("winlist.close", "判定表", "× の範囲 (丸の外接四角) とその�
         local x, y = closeCenter(c, 1)
         c._mouse(c, "mouseMove", "_canvas_", x + case[3], y + case[4])
         if case[2].noClose then eq(closeActions(c, 1), { "skip", "skip", "skip" }, "閉じられない窓には × を出さない") end
-        c._mouse(c, "mouseDown", "_canvas_", x + case[3], y + case[4])
+        click(c, x + case[3], y + case[4])
         eq(F.world().actions, case[5], case[1])
     end
 end)
@@ -398,9 +408,94 @@ test("winlist.cycle", "判定表", "窓の無い段は飛ばす。途中で閉�
     W.cycle(st)
     local c = shownCanvases()[1]
     c._mouse(c, "mouseMove", "_canvas_", closeCenter(c, 1))
-    c._mouse(c, "mouseDown", "_canvas_", closeCenter(c, 1))
+    click(c, closeCenter(c, 1))
     eq(W.isShown(), false)
     W.cycle(st); eq(title(shownCanvases()[1], 1), "t - Tsuzuri", "× で閉じた後も 1 段目")
+end)
+
+-- Hammerspoon は 1 本で動くので、撮っている最中に押された Esc やクリックは、その 1 枚を撮り終えた後に届く。
+-- 撮る時に doAfter(0) で積むと、次の 1 枚より先に届く (同じ時刻なら先に積んだ方が先)
+test("winlist.snapshot", "状態遷移", "絵を撮っている途中で閉じたら (Esc)、残りは撮らず、タイマーも残さない", function()
+    local W = fresh()
+    tsuWin(1); tsuWin(2); tsuWin(3)
+    W.toggle(isTsu)
+    F.world().onSnapshot = function(id) if id == 2 then hs.timer.doAfter(0, escKeys()[1].fn) end end
+    F.advance(0)
+    eq(F.world().snapshotCalls, { 1, 2 }, "2 枚目を撮っている時に閉じた")
+    eq(W.isShown(), false)
+    eq(F.activeTimers(), 0)
+    F.world().onSnapshot = nil
+    W.toggle(isTsu); F.advance(0)
+    eq(F.world().snapshotCalls, { 1, 2, 1, 2, 3 }, "次に出せば最初から撮る")
+end)
+
+test("winlist.snapshot", "状態遷移", "撮っている途中で × で並べ直したら、前の続きは捨てて、残った窓を新しい枠に撮り直す", function()
+    local W = fresh()
+    tsuWin(1); tsuWin(2); tsuWin(3)
+    W.toggle(isTsu)
+    F.advance(0)   -- いったん全部撮る
+    local c = shownCanvases()[1]
+    c._mouse(c, "mouseMove", "_canvas_", closeCenter(c, 1))
+    click(c, closeCenter(c, 1))
+    local c2 = shownCanvases()[1]
+    eq({ c2[2].type, c2[2 + K].type }, { "rectangle", "rectangle" }, "並べ直した直後は灰色の板")
+    F.world().onSnapshot = function(id)
+        if id == 2 then
+            hs.timer.doAfter(0, function()   -- 撮っている最中に 2 の × を押した
+                local cc = shownCanvases()[1]
+                cc._mouse(cc, "mouseMove", "_canvas_", closeCenter(cc, 1))
+                click(cc, closeCenter(cc, 1))
+            end)
+        end
+    end
+    F.advance(0)
+    local c3 = shownCanvases()[1]
+    eq({ #c3, title(c3, 1), c3[2].type, c3[2].image }, { 1 + K, "w3 - Tsuzuri", "image", "snap3" }, "残った 3 だけが絵になる")
+    eq(F.world().snapshotCalls, { 1, 2, 3, 2, 3 }, "前の続き (3 枚目) は撮らず、新しい並びで 3 を撮る")
+    eq(F.world().actions, { { "close", 1 }, { "close", 2 } })
+    eq(F.activeTimers(), 0)
+end)
+
+test("winlist.cycle", "状態遷移", "次の段の窓を集める間は前の段を出したまま (一瞬元の画面に戻らない)", function()
+    local W = fresh()
+    tsuWin(1)
+    local seen
+    local stages = {
+        function() return W.windowsOf(isTsu) end,
+        function() seen = #shownCanvases(); return W.windowsOf(isTsu) end,
+    }
+    W.cycle(stages)
+    local first = shownCanvases()[1]
+    W.cycle(stages)
+    eq(seen, 1, "集めている時は 1 段目が出ている")
+    eq(first._deleted, true, "集め終わってから 1 段目を捨てる")
+    eq(#shownCanvases(), 1)
+end)
+
+test("winlist.click", "状態遷移", "押しただけでは何もしない (離した時に選ぶ)。一覧を出す前から押していたボタンを離しても何もしない。× で並べ直した後の離す方も効かない", function()
+    local W = fresh()
+    tsuWin(1); tsuWin(2)
+    W.toggle(isTsu)
+    local c = shownCanvases()[1]
+    c._mouse(c, "mouseDown", "_canvas_", center(thumb(c, 1)))
+    eq({ W.isShown(), c._deleted or false, F.world().actions }, { true, false, {} }, "押しただけでは閉じない")
+    c._mouse(c, "mouseUp", "_canvas_", center(thumb(c, 1)))
+    eq({ W.isShown(), F.world().actions }, { false, { { "focus", 1 }, { "raise", 1 } } }, "離した時に選ぶ")
+
+    W = fresh(); tsuWin(1)
+    W.toggle(isTsu)
+    c = shownCanvases()[1]
+    c._mouse(c, "mouseUp", "_canvas_", center(thumb(c, 1)))
+    eq({ W.isShown(), F.world().actions }, { true, {} }, "押していないボタンを離しただけ")
+
+    W = fresh(); tsuWin(1); tsuWin(2)
+    W.toggle(isTsu)
+    c = shownCanvases()[1]
+    c._mouse(c, "mouseMove", "_canvas_", closeCenter(c, 1))
+    click(c, closeCenter(c, 1))
+    local c2 = shownCanvases()[1]
+    c2._mouse(c2, "mouseUp", "_canvas_", center(thumb(c2, 1)))
+    eq({ W.isShown(), F.world().actions }, { true, { { "close", 1 } } }, "並べ直した新しい一覧は、押されていない")
 end)
 
 T.run("winlist")

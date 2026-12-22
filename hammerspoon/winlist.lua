@@ -20,7 +20,7 @@ local BORDER = { white = 1, alpha = 0.3 }
 local BORDER_HOVER = { red = 0.25, green = 0.55, blue = 1, alpha = 1 }
 local CLOSE_R = 11   -- 絵の左上の × の丸の半径
 
-local state   -- 表示中だけ: { wins = 並べる窓, stage = 何段目, canvases = {...}, esc = hotkey, cells = { {win, canvas, thumb, border, closeEl, closeBox}... }, hover = i }
+local state   -- 表示中だけ: { wins = 並べる窓, stage = 何段目, canvases = {...}, esc = hotkey, cells = { {win, canvas, thumb, border, imgEl, closeEl, closeBox}... }, hover = i, loader = 絵を撮るタイマー }
 
 local function trimmed(s) return ((s or ""):gsub("[%s%c]+$", "")) end
 
@@ -72,8 +72,9 @@ function M.fit(cell, fw, fh)
 end
 
 local function clearCanvases()
+    if state.loader then state.loader:stop(); state.loader = nil end
     for _, c in ipairs(state.canvases) do c:delete() end
-    state.canvases, state.cells, state.hover = {}, {}, nil
+    state.canvases, state.cells, state.hover, state.pressed = {}, {}, nil, nil
 end
 
 local function close()
@@ -126,10 +127,36 @@ end
 
 local render   -- 下で定義
 
+-- 窓の絵を 1 枚ずつ撮って灰色の板と差し替える。撮るのは 1 枚 30ms ほどかかり、窓が 20 近いと
+-- 0.5 秒を超えるので、先に枠と題だけで出し、1 枚ごとに処理を返す (その間もクリック・Esc が効く)。
+-- 閉じたり並べ直したりすると state.cells が別の表になるので、そこで止まる
+local function loadSnapshots()
+    local cells, k = state.cells, 0
+    local function step()
+        if not state or state.cells ~= cells then return end
+        k = k + 1
+        local cell = cells[k]
+        if not cell then state.loader = nil; return end
+        local img = hs.window.snapshotForID(cell.win:id())
+        if img then
+            cell.canvas[cell.imgEl] = { type = "image", image = img, frame = cell.thumb, imageScaling = "scaleProportionally" }
+        end
+        state.loader = hs.timer.doAfter(0, step)
+    end
+    state.loader = hs.timer.doAfter(0, step)
+end
+
+-- 選ぶ・閉じるはボタンを離した時 (mouseUp)。押した時に一覧を消すと、離す方がその下の窓に届き、
+-- コヒーレンスの窓だとそれでその窓が前に出てしまう (選んだのと別の Tsuzuri の窓が前に出る)。
+-- 一覧を出す前や並べ直す前から押していたボタンを離しただけなら何もしない
 local function onMouse(canvas, msg, _, x, y)
     if not state then return end
     local i = hit(canvas, x, y)
     if msg == "mouseDown" then
+        state.pressed = true
+    elseif msg == "mouseUp" then
+        if not state.pressed then return end
+        state.pressed = nil
         local cell = i and state.cells[i]
         if cell and cell.closeBox and inside(cell.closeBox, x, y) then
             -- × : その窓を閉じ、残りで並べ直す (一覧は閉じない)。残りが無ければ一覧も閉じる
@@ -153,7 +180,7 @@ local function newCanvas(frame)
     local c = hs.canvas.new(frame)
     c:level(hs.canvas.windowLevels.overlay)
     c:clickActivating(false)   -- Hammerspoon を前に出さない (選んだ窓に focus を渡すため)
-    c:canvasMouseEvents(true, false, false, true)
+    c:canvasMouseEvents(true, true, false, true)
     c:mouseCallback(onMouse)
     c[1] = { type = "rectangle", action = "fill", fillColor = DIM }
     return c
@@ -183,13 +210,9 @@ render = function()
             local win = ws[i]
             local f = win:frame()
             local t = M.fit(cell, f and f.w, f and f.h)
-            local img = hs.window.snapshotForID(win:id())
-            if img then
-                c[#c + 1] = { type = "image", image = img, frame = t, imageScaling = "scaleProportionally" }
-            else
-                -- 撮れない窓 (最小化中など) は灰色の板だけ。押せば出せる
-                c[#c + 1] = { type = "rectangle", action = "fill", fillColor = { white = 0.25, alpha = 0.9 }, frame = t }
-            end
+            -- 絵は後から 1 枚ずつ撮って差し替える (loadSnapshots)。それまでと、撮れない窓 (最小化中など) は灰色の板
+            c[#c + 1] = { type = "rectangle", action = "fill", fillColor = { white = 0.25, alpha = 0.9 }, frame = t }
+            local imgEl = #c
             c[#c + 1] = { type = "rectangle", action = "stroke", strokeColor = BORDER, strokeWidth = 1, frame = t }
             local border = #c
             c[#c + 1] = { type = "text", text = trimmed(win:title()), textSize = 13, textColor = { white = 1 },
@@ -207,27 +230,29 @@ render = function()
                           coordinates = { { x = cx - d, y = cy + d }, { x = cx + d, y = cy - d } } }
             local closeBox = closable(win)
                 and { x = cx - CLOSE_R, y = cy - CLOSE_R, w = 2 * CLOSE_R, h = 2 * CLOSE_R } or nil
-            state.cells[#state.cells + 1] = { win = win, canvas = c, thumb = t, border = border,
+            state.cells[#state.cells + 1] = { win = win, canvas = c, thumb = t, border = border, imgEl = imgEl,
                                               closeEl = closeEl, closeBox = closeBox }
         end
     end
     for _, c in ipairs(state.canvases) do c:show() end
+    loadSnapshots()
 end
 
 -- 押すたびに次の段へ進む。stages[k]() はその段で並べる窓の配列を返す。窓の無い段は飛ばし、
 -- 最後の段の次 (または残りの段がどれも空) は閉じる。閉じていれば 1 段目から
 function M.cycle(stages)
     local from = state and state.stage or 0
-    close()
     for k = from + 1, #stages do
-        local wins = stages[k]()
+        local wins = stages[k]()   -- 集める間は前の段を出したまま (一瞬元の画面に戻らないように)
         if #wins > 0 then
+            close()
             state = { wins = wins, stage = k, canvases = {}, cells = {} }
             render()
             state.esc = hs.hotkey.bind({}, "escape", close)
             return
         end
     end
+    close()
 end
 
 -- match のアプリの窓だけの 1 段 (出ていれば閉じる)
