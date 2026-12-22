@@ -221,7 +221,7 @@ local clockSize   -- 幅は書式で決まるので1回だけ測る
 -- 通知の小窓 (Tsuzuri から notify.lua 経由で届く)。
 -- 各画面のタスクバーのすぐ上、右端に積む。新しい物が一番下 (タスクバーの真上) に出て、
 -- 古い物は上へ押し上げる。小窓には種類・題・本文を折り返して全部出す。
--- 小窓を左クリックするとその1件が消える。右クリックで全部消える。
+-- 小窓を左クリックするとその1件が消える (Tsuzuri を前に出す)。右上の × は消すだけ。右クリックで全部消える。
 -- 画面に収まらない分は出さず、下の物を消すと順に出てくる。全部の画面に同じ物を出す。
 -- 本文を含むのでメモリだけに持ち、ログにもファイルにも書かない (Hammerspoon の再読込で消える)。
 -- 見た目は macOS の通知 (ダークモード) に寄せる: 角の大きい暗い板に細い縁、
@@ -236,6 +236,8 @@ local TOAST_GAP     = 8    -- 小窓どうし、タスクバーとの間
 local TOAST_BODY_MAX_LINES = 10
 local TOAST_MARGIN  = 0    -- タスクバーの右端 (= 最大化した窓の右端) との間。揃えて隙間なし
 local TOAST_RADIUS  = 14
+local TOAST_X_SIZE  = 8    -- 右上の × の大きさ。時刻はその左に寄せる
+local TOAST_X_HIT   = 30   -- 小窓の右上のこの四方を押すと × (開かずに消す)
 local NOTICE_MAX    = 100  -- これを超えたら古い物から捨てる (捨てたことだけログに残す)
 local TOAST_BG      = { red = 0.17, green = 0.17, blue = 0.18, alpha = 0.96 }
 local TOAST_EDGE    = { white = 1.0, alpha = 0.10 }
@@ -506,6 +508,17 @@ local function groupWindowsByScreen()
     return map
 end
 
+-- バーに出している窓 (全画面ぶん)。並びはバーと同じ (画面は allScreens の順、その中はアプリ名 → 窓 ID)。
+-- F13+R の 2 回目 (Tsuzuri 以外の窓の一覧、init.lua) が「どの窓を数えるか」をバーと揃えるのに使う
+function M.windows()
+    local map = groupWindowsByScreen()
+    local r = {}
+    for _, s in ipairs(hs.screen.allScreens()) do
+        for _, e in ipairs(map[s:id()] and map[s:id()].wins or {}) do r[#r + 1] = e.win end
+    end
+    return r
+end
+
 -- 1枚のバーを描画
 -- wins は snapshotWindow が作った素のテーブルの配列。ここでは AX を一切引かない
 -- (引くと refresh 1回の AX 往復が窓数ぶん増え、詰まったアプリの待ち時間が積み上がる)。
@@ -747,12 +760,16 @@ local function renderToasts(bar)
         c:level(hs.canvas.windowLevels.dock - 1)
         c:behavior({ "canJoinAllSpaces", "stationary" })
         c:clickActivating(false)
-        c:mouseCallback(function(_, msg, _, _, y)
+        c:mouseCallback(function(_, msg, _, x, y)
             if msg ~= "mouseDown" then return end
             local ok, err = pcall(function()
                 if hs.eventtap.checkMouseButtons().right then clearNotices(); return end
                 for _, t in ipairs(bar.toasts or {}) do
-                    if y >= t.y1 and y <= t.y2 then dismissNotice(t.seq); return end
+                    if y >= t.y1 and y <= t.y2 then
+                        local onX = x >= TOAST_W - TOAST_X_HIT and y < t.y1 + TOAST_X_HIT
+                        dismissNotice(t.seq, onX)
+                        return
+                    end
                 end
             end)
             if not ok then hs.printf("[taskbar] toast click failed: %s", err) end
@@ -796,7 +813,14 @@ local function renderToasts(bar)
         }
         local x, ty = TOAST_PAD_X, y + TOAST_PAD_Y
         text(NOTICE_KIND[n.kind] or n.kind, TOAST_META, F.meta, { x = x, y = ty, w = textW, h = metaH })
-        text(n.at, TOAST_META, F.meta, { x = x, y = ty, w = textW, h = metaH }, "right")
+        text(n.at, TOAST_META, F.meta, { x = x, y = ty, w = textW - TOAST_X_SIZE - 8, h = metaH }, "right")
+        -- × は線 2 本で描く (字だと字体で太さと位置がぶれる)。時刻の行の右端、行の高さの真ん中
+        local x1, y1 = TOAST_W - TOAST_PAD_X - TOAST_X_SIZE, ty + (metaH - TOAST_X_SIZE) / 2
+        local x2, y2 = x1 + TOAST_X_SIZE, y1 + TOAST_X_SIZE
+        for _, seg in ipairs({ { { x = x1, y = y1 }, { x = x2, y = y2 } }, { { x = x1, y = y2 }, { x = x2, y = y1 } } }) do
+            c[#c + 1] = { id = "toast", type = "segments", action = "stroke", coordinates = seg,
+                          strokeColor = TOAST_META, strokeWidth = 1.5 }
+        end
         ty = ty + metaH + TOAST_HEAD_GAP
         text(n.title, TOAST_TITLE, F.title, { x = x, y = ty, w = textW, h = titleH * card.titleLines })
         ty = ty + titleH * card.titleLines
@@ -814,7 +838,7 @@ local function renderAllToasts()
 end
 
 -- n = { kind = "schedule|mail|mattermost|claude", title = 文字列, text = 文字列, onClick = 関数 (無くてもよい) }
--- onClick は小窓を左クリックした時に、小窓を消す前に呼ぶ (右クリックの全消しでは呼ばない)
+-- onClick は小窓を左クリックした時に、小窓を消す前に呼ぶ (× と右クリックの全消しでは呼ばない)
 function M.pushNotice(n)
     noticeSeq = noticeSeq + 1
     notices[#notices + 1] = {
@@ -828,11 +852,12 @@ function M.pushNotice(n)
     renderAllToasts()
 end
 
-dismissNotice = function(seq)
+-- quiet が真 (× を押した) なら onClick を呼ばずに消すだけ
+dismissNotice = function(seq, quiet)
     for i, n in ipairs(notices) do
         if n.seq == seq then
             table.remove(notices, i)
-            if n.onClick then
+            if n.onClick and not quiet then
                 local ok, err = pcall(n.onClick)
                 if not ok then hs.printf("[taskbar] notice click failed: %s", err) end
             end

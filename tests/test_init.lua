@@ -25,6 +25,7 @@ local function stubTaskbar()
     function tb.requestRefresh() tb.refreshes = tb.refreshes + 1 end
     function tb.secondsSinceRefresh() return tb.age end
     function tb.pushNotice(n) tb.pushed[#tb.pushed + 1] = n end
+    function tb.windows() return tb.wins or {} end   -- バーに出している窓 (検査ごとに wins で与える)
     return tb
 end
 
@@ -76,7 +77,7 @@ end
 ------------------------------------------------------------------------
 -- 読み込み
 ------------------------------------------------------------------------
-test("init.load", "同値分割", "読み込むと: アニメーション 0、reload の URL、taskbar → notify の順に開始、ホットキー 6 個、eventtap、監視 2 本、終了処理", function()
+test("init.load", "同値分割", "読み込むと: アニメーション 0、reload の URL、taskbar → notify の順に開始、ホットキー 7 個、eventtap、監視 2 本、終了処理", function()
     local tb, nt, okLoad, err = boot()
     ok(okLoad, tostring(err))
     local w = F.world()
@@ -85,8 +86,8 @@ test("init.load", "同値分割", "読み込むと: アニメーション 0、re
     eq(#nt.starts, 1); ok(nt.starts[1] == tb.pushNotice, "notify には taskbar.pushNotice を渡す")
     local names = {}
     for _, hk in ipairs(w.hotkeys) do names[#names + 1] = hk.name end
-    eq(names, { "f17", "f18", "f19", "f20", "ctrl+alt+cmd+f17", "ctrl+alt+cmd+f19" })
-    eq(#triggerHotkeys, 6)
+    eq(names, { "f17", "f18", "f19", "f20", "ctrl+alt+cmd+f17", "ctrl+alt+cmd+f19", "ctrl+alt+cmd+f18" })
+    eq(#triggerHotkeys, 7)
     eq(#w.taps, 1); eq(w.taps[1].enabled, true)
     eq(w.taps[1].types, { "otherMouseDown", "otherMouseUp", "rightMouseDown", "rightMouseUp" })
     local secs = {}
@@ -103,14 +104,14 @@ test("init.load", "異常系", "hs.window.timeout(1) が false → 既定のま�
     local _, _, okLoad = boot({ before = function(w) w.windowTimeoutResult = false end })
     ok(okLoad)
     eq(F.world().logs, { "[init] hs.window.timeout(1) failed; AX timeout stays at the system default (~6s)" })
-    eq(#triggerHotkeys, 6)
+    eq(#triggerHotkeys, 7)
 end)
 
 test("init.load", "異常系", "ホットキー 1 個の登録に失敗 → その 1 個だけログに残し、残りは登録して動く", function()
     local tb, _, okLoad = boot({ before = function(w) w.hotkeyFail = { f20 = true } end })
     ok(okLoad)
     eq(F.world().logs, { "[trigger] failed to bind f20 (F13+X 1200x750)" })
-    eq(#triggerHotkeys, 5)
+    eq(#triggerHotkeys, 6)
     focusWindow({ x = 5, y = 5, w = 100, h = 100 })
     F.pressHotkey("f19")
     eq(tb.refreshes, 1, "ほかのホットキーは動く")
@@ -135,7 +136,7 @@ test("init.load", "異常系", "notify.start の中の例外 (待ち受けを作
     local _, _, okLoad, err = boot({ realNotify = true })
     F.hs.network, F.hs.httpserver = nil, nil
     ok(okLoad, "init.lua が途中で止まった: " .. tostring(err))
-    eq(triggerHotkeys and #triggerHotkeys, 6, "ホットキー")
+    eq(triggerHotkeys and #triggerHotkeys, 7, "ホットキー")
     ok(mouseSwapWatcher and mouseSwapWatcher:isEnabled(), "中クリック入替")
     ok(taskbarWatchdog, "タスクバーの監視")
 end)
@@ -144,7 +145,7 @@ test("init.load", "異常系", "taskbar.start の中の例外 (起動時に画�
     -- 本物の taskbar.lua を読む。taskbar.lua 自身も「start で例外を出すと init.lua の読み込みが止まる」と書いている
     local _, _, okLoad, err = boot({ realTaskbar = true, before = function(w) w.fail.allScreens = 1 end })
     ok(okLoad, "init.lua が途中で止まった: " .. tostring(err))
-    eq(triggerHotkeys and #triggerHotkeys, 6, "ホットキー")
+    eq(triggerHotkeys and #triggerHotkeys, 7, "ホットキー")
 end)
 
 ------------------------------------------------------------------------
@@ -412,6 +413,41 @@ local function fakeImage()
     function img:saveToFile(path) self.saved[#self.saved + 1] = path; return true end
     return img
 end
+
+test("init.winlist", "判定表", "F13+R (⌃⌥⌘F18): 1 回目は「コヒーレンスの Windows アプリ」かつ「名前が Tsuzuri」の窓だけ。2 回目はタスクバーの窓から Tsuzuri と ID の無い窓を除いた物 (バーの並びのまま)。3 回目で閉じる", function()
+    local tb = boot()
+    local w = F.world()
+    w.mouseScreen = 1
+    local function app(bundle, name) return F.newApp({ bundle = bundle, name = name }) end
+    F.addWindow({ app = app("com.parallels.winapp.vm.aaa", "Tsuzuri"), id = 1, title = "メイン - Tsuzuri", screen = 1 })
+    F.addWindow({ app = app("com.parallels.winapp.vm.bbb", "メモ帳"), id = 2, title = "無題 - メモ帳", screen = 1 })
+    F.addWindow({ app = app("local.tsuzuri.capture", "Tsuzuri"), id = 3, title = "Tsuzuri", screen = 1 })
+    F.addWindow({ app = app("com.microsoft.VSCode", "Code"), id = 4, title = "x - Tsuzuri", screen = 1 })
+    local noId = F.addWindow({ app = app("com.example.x", "X"), id = nil, title = "ID なし", screen = 1 })
+    tb.wins = {}
+    for _, i in ipairs({ 4, 1, 3, 2 }) do tb.wins[#tb.wins + 1] = w.windows[i] end   -- バーの並び (作り物)
+    tb.wins[#tb.wins + 1] = noId
+    F.pressHotkey("ctrl+alt+cmd+f18")
+    local live = {}
+    for _, c in ipairs(w.canvases) do if c._shown then live[#live + 1] = c end end
+    eq(#live, 1, "画面 1 枚")
+    local texts = {}
+    for _, e in ipairs(F.elements(live[1], "text")) do texts[#texts + 1] = e.text end
+    eq(texts, { "メイン - Tsuzuri" })
+    F.pressHotkey("ctrl+alt+cmd+f18")
+    eq(live[1]._deleted, true, "2 回目で 1 段目は片付ける")
+    live = {}
+    for _, c in ipairs(w.canvases) do if c._shown then live[#live + 1] = c end end
+    eq(#live, 1)
+    texts = {}
+    for _, e in ipairs(F.elements(live[1], "text")) do texts[#texts + 1] = e.text end
+    eq(texts, { "x - Tsuzuri", "Tsuzuri", "無題 - メモ帳" }, "Tsuzuri 以外をバーの並びのまま (名前が Tsuzuri でも Windows アプリでなければ入る)")
+    F.pressHotkey("ctrl+alt+cmd+f18")
+    eq(live[1]._deleted, true, "3 回目で閉じる")
+    live = {}
+    for _, c in ipairs(w.canvases) do if c._shown then live[#live + 1] = c end end
+    eq(#live, 0)
+end)
 
 test("init.capture", "状態遷移", "撮影: screencapture -i を一時ファイルへ。取り消し (画像なし) なら一時ファイルを消してメニューは出さない", function()
     boot()

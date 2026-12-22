@@ -73,6 +73,8 @@ function F.reset()
         running = {},            -- bundleID -> App (hs.application.get)
         axApps = {},             -- App -> AX 要素 (hs.axuielement.applicationElement)
         mousePos = { x = 0, y = 0 }, mouseMoves = {},
+        mouseScreen = nil,       -- hs.mouse.getCurrentScreen の答え (画面 id。nil なら nil を返す)
+        snapshots = {},          -- 窓 id -> 画像トークン (hs.window.snapshotForID。無ければ nil = 撮れない)
         hotkeys = {}, urlEvents = {}, reloads = 0, tasks = {}, menus = {}, pasteboard = {},
         taps = {}, images = {}, tmpDir = "/nonexistent-fake-tmp/",
         windowTimeoutResult = true,
@@ -191,6 +193,13 @@ function App:hide()
     world.actions[#world.actions + 1] = { "hide", self.bundle }
     self.hidden = true
 end
+-- winlist.lua 用: 世界にあるこのアプリの窓 (重なり順)
+function App:allWindows()
+    raise(self, "allWindows")
+    local r = {}
+    for _, w in ipairs(world.windows) do if w.app == self and not w.gone then r[#r + 1] = w end end
+    return r
+end
 
 -- { bundle=, name=, hidden=false, path=nil, fail={ method = "message" } }
 function F.newApp(spec)
@@ -212,6 +221,8 @@ function Window:id() raise(self, "id"); return self._id end
 function Window:isMinimized() raise(self, "isMinimized"); return self.minimized end
 function Window:focus() raise(self, "focus"); world.actions[#world.actions + 1] = { "focus", self._id } end
 function Window:raise() raise(self, "raise"); world.actions[#world.actions + 1] = { "raise", self._id } end
+-- winlist.lua の × 用。閉じるボタンを押したことだけ記録する (noClose = true の窓は閉じるボタンが無い)
+function Window:close() raise(self, "close"); world.actions[#world.actions + 1] = { "close", self._id }; return not self.noClose end
 function Window:unminimize()
     raise(self, "unminimize")
     world.actions[#world.actions + 1] = { "unminimize", self._id }
@@ -259,6 +270,7 @@ function F.addWindow(spec)
         fail = spec.fail,
         _frame = spec.frame and copy(spec.frame) or nil,
         refuse = spec.refuse, maxW = spec.maxW, maxH = spec.maxH,
+        noClose = spec.noClose,
     }, Window)
     world.windows[#world.windows + 1] = w
     return w
@@ -450,7 +462,7 @@ F.hs = {
     },
     canvas = {
         new = newCanvas,
-        windowLevels = { dock = 20 },
+        windowLevels = { dock = 20, overlay = 102 },
         matrix = { translate = function(x, y) return { x = x, y = y } end },
     },
     image = {
@@ -581,7 +593,16 @@ function F.newAX(spec)
     return setmetatable({ role = spec.role, children = spec.children, attrs = spec.attrs or {},
                           label = spec.label }, AX)
 end
-F.hs.axuielement = { applicationElement = function(app) return world.axApps[app] end }
+F.hs.axuielement = {
+    applicationElement = function(app) return world.axApps[app] end,
+    -- 窓の AX 要素は閉じるボタンの有無だけを答える (winlist.lua)
+    windowElement = function(win)
+        return { attributeValue = function(_, name)
+            if name == "AXCloseButton" and not win.noClose then return {} end
+            return nil
+        end }
+    end,
+}
 
 F.hs.mouse = { absolutePosition = function(pos)
     if pos then
@@ -589,7 +610,20 @@ F.hs.mouse = { absolutePosition = function(pos)
         world.mousePos = copy(pos)
     end
     return copy(world.mousePos)
-end }
+end, getCurrentScreen = function() return world.mouseScreen and world.screens[world.mouseScreen] or nil end }
+
+-- winlist.lua 用: 動いているアプリ = 世界の窓の持ち主 (初めに出てきた順) と world.running の残り
+F.hs.application.runningApplications = function()
+    local r, seen = {}, {}
+    for _, w in ipairs(world.windows) do
+        if w.app and not seen[w.app] then seen[w.app] = true; r[#r + 1] = w.app end
+    end
+    for _, app in pairs(world.running) do
+        if not seen[app] then seen[app] = true; r[#r + 1] = app end
+    end
+    return r
+end
+F.hs.window.snapshotForID = function(id) return world.snapshots[id] end
 
 F.hs.task = { new = function(path, cb, args)
     local t = { path = path, cb = cb, args = args, started = false }
@@ -622,7 +656,7 @@ function F.loadInit(dir, opts)
     for _, g in ipairs({ "triggerHotkeys", "mouseSwapWatcher", "mouseSwapWatchdog", "taskbarWatchdog" }) do
         _G[g] = nil
     end
-    package.loaded.taskbar, package.loaded.notify = nil, nil
+    package.loaded.taskbar, package.loaded.notify, package.loaded.winlist = nil, nil, nil
     package.preload.taskbar = opts.taskbar and function() return opts.taskbar end or nil
     package.preload.notify = opts.notify and function() return opts.notify end or nil
     package.path = dir .. "/?.lua;" .. ORIGINAL_PATH

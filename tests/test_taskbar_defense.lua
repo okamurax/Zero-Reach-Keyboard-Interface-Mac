@@ -906,9 +906,13 @@ test("taskbar.toast", "同値分割", "小窓 1 枚の形: 板 (半画素内側�
     local t = F.elements(c, "text")
     eq(#t, 4, "本文 1 行でも描く")
     eq(t[1].frame, { x = 14, y = 11, w = 312, h = 15 }, "種類")
-    eq({ t[2].frame, t[2].textAlignment }, { { x = 14, y = 11, w = 312, h = 15 }, "right" }, "時刻")
+    eq({ t[2].frame, t[2].textAlignment }, { { x = 14, y = 11, w = 296, h = 15 }, "right" }, "時刻 (× の 8 と間 8 を空ける)")
     eq(t[3].frame, { x = 14, y = 29, w = 312, h = 30 }, "題")
     eq(t[4].frame, { x = 14, y = 59, w = 312, h = 15 }, "本文")
+    local s = F.elements(c, "segments")
+    eq({ s[1].coordinates, s[2].coordinates }, {
+        { { x = 318, y = 14.5 }, { x = 326, y = 22.5 } }, { { x = 318, y = 22.5 }, { x = 326, y = 14.5 } },
+    }, "× は時刻の行の右端、行の高さの真ん中に 8 四方")
 end)
 
 test("taskbar.toast", "境界値", "折り返しの見積もり: 1 行の幅 + 誤差 4 が 299 ちょうどなら 1 行、300 なら 2 行 (本文の幅 295 / 296)", function()

@@ -859,6 +859,34 @@ test("通知: 左クリックでその通知の onClick を 1 回呼んでから
     eq(calls, { "一" }, "右クリックでは呼ばない")
 end)
 
+test("通知: 右上の × を押すと、その 1 件を onClick を呼ばずに消す。× の範囲 (右上 30 四方) の外は今までどおり開く", function()
+    local tb = boot()
+    local calls = {}
+    for _, t in ipairs({ "一", "二", "三", "四" }) do
+        tb.pushNotice({ kind = "mail", title = t, text = "本文", onClick = function() calls[#calls + 1] = t end })
+    end
+    local c = F.toastCanvases()[1]
+    -- × は線 2 本で、小窓ごとに時刻の行の右端 (右の余白 14 の内側、8 四方)
+    local segs = F.elements(c, "segments")
+    eq(#segs, 2 * 4, "小窓ごとに 2 本")
+    local s = segs[1].coordinates
+    eq({ s[1].x, s[2].x }, { 340 - 14 - 8, 340 - 14 })
+    eq(F.elements(c, "text")[2].frame.w, 340 - 2 * 14 - 8 - 8, "時刻は × の左で右寄せ")
+
+    local function clickXY(k, dx, dy)
+        F.click(c, 340 - dx, cards(c)[k].y + dy)
+    end
+    clickXY(1, 15, 15)        -- × の真ん中あたり (新しい 四)
+    eq(titles(c), { "三", "二", "一" }, "× の小窓だけ消える")
+    eq(calls, {}, "× では開かない")
+    clickXY(1, 30, 5)         -- 左端の境界 (x = 310) は ×
+    eq(titles(c), { "二", "一" }); eq(calls, {})
+    clickXY(1, 31, 5)         -- 1 つ左 (x = 309) は × の外 = 開く
+    eq(titles(c), { "一" }); eq(calls, { "二" })
+    clickXY(1, 15, 30)        -- 下の境界 (y = 上端 + 30) は × の外 = 開く
+    eq(#F.toastCanvases(), 0); eq(calls, { "二", "一" })
+end)
+
 test("通知: 長い題と本文は折り返して出す。本文は 10 行まで (超えた分は切れる。HS-S1 の修正)", function()
     local tb = boot()
     local title = string.rep("題", 60)
@@ -887,6 +915,23 @@ test("通知: 画面に収まらない分は出さず、下の物を消すと順
     clickCard(c, 1)
     t = titles(c)
     eq(#t, 13); eq(t[1], "n19"); eq(t[13], "n7", "消すと奥の物が出てくる")
+end)
+
+test("windows(): バーに出している窓を、画面の順 → アプリ名 → 窓 ID で返す (出さない窓は入らない)", function()
+    F.reset()
+    F.addScreen(1, { x = 0, y = 0, w = 1920, h = 1080 })
+    F.addScreen(2, { x = 1920, y = 0, w = 2560, h = 1440 })
+    local tb = F.loadTaskbar(HS_DIR)
+    local b, a = app("com.example.b", "B"), app("com.example.a", "A")
+    F.addWindow({ app = b, id = 5, title = "b5", screen = 1 })
+    F.addWindow({ app = a, id = 9, title = "a9", screen = 2 })
+    F.addWindow({ app = a, id = 7, title = "a7", screen = 1 })
+    F.addWindow({ app = a, id = 3, title = "a3", screen = 1 })
+    F.addWindow({ app = b, id = 4, title = "パレット", screen = 1, standard = false })
+    F.addWindow({ app = app("org.hammerspoon.Hammerspoon", "Hammerspoon"), id = 1, title = "hs", screen = 1 })
+    local ids = {}
+    for _, w in ipairs(tb.windows()) do ids[#ids + 1] = w:id() end
+    eq(ids, { 3, 7, 5, 9 })
 end)
 
 test("通知: 全部の画面に出て、どれかで消せば全部から消える。stop/start・画面の抜き差しでも残る", function()

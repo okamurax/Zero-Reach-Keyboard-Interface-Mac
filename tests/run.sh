@@ -39,9 +39,9 @@ check chrome_ext       /opt/homebrew/bin/node --test tests/chrome/*.test.mjs
 # --- Hammerspoon。Hammerspoon が内蔵する Lua と同じ 5.4 で回す (brew install lua@5.4) ---
 # 通知の受け口は link.txt を、撮影は一時ファイルを HOME の下に作るので、HOME を一時フォルダにして回す
 LUA=/opt/homebrew/opt/lua@5.4/bin
-check hs_syntax "$LUA/luac5.4" -p hammerspoon/init.lua hammerspoon/taskbar.lua hammerspoon/notify.lua
+check hs_syntax "$LUA/luac5.4" -p hammerspoon/init.lua hammerspoon/taskbar.lua hammerspoon/notify.lua hammerspoon/winlist.lua
 mkdir "$WORK/hshome"
-for t in test_taskbar test_notify test_taskbar_defense test_notify_defense test_init; do
+for t in test_taskbar test_notify test_taskbar_defense test_notify_defense test_init test_winlist; do
     check "$t" env HOME="$WORK/hshome" "$LUA/lua5.4" "tests/$t.lua"
 done
 

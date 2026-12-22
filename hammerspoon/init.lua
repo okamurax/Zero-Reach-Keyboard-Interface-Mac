@@ -190,6 +190,27 @@ local function moveToTop()
     hs.timer.doAfter(0.3, function() moveToDisplay("top") end)
 end
 
+-- F13+R (⌃⌥⌘F18): 窓を Mission Control のように並べて選ぶ (winlist.lua)。
+-- 1 回目は Tsuzuri の窓、続けてもう一度で Tsuzuri 以外の窓 (タスクバーに出ている窓と同じ数え方)、
+-- 3 回目で閉じる。窓の無い段は飛ばす。
+-- Mission Control そのものはタスクバーの空き領域の右クリックで出す。
+-- Tsuzuri はコヒーレンスの Windows アプリ (bundleID は exe パスの MD5 で変わるので、前置きとアプリ名で見る)
+local winlist = require("winlist")
+local function isTsuzuri(app)
+    return (app:bundleID() or ""):find("^com%.parallels%.winapp%.") ~= nil and app:name() == "Tsuzuri"
+end
+local WINLIST_STAGES = {
+    function() return winlist.windowsOf(isTsuzuri) end,
+    function()
+        local r = {}
+        for _, win in ipairs(taskbar.windows()) do
+            local app = win:application()
+            if app and not isTsuzuri(app) and win:id() then r[#r + 1] = win end   -- ID が無いと撮れず選べない
+        end
+        return r
+    end,
+}
+
 -- Karabiner からのウィンドウ操作トリガ (F13レイヤー)。
 --
 -- 以前は Karabiner の shell_command で `open -g 'hammerspoon://...'` を叩いていたが、
@@ -209,7 +230,7 @@ end
 -- F16〜F20 を使い切り、macOS には F21 以降のキーコードが無いため、以降は
 -- Ctrl+Opt+Cmd+F16 のように修飾付きで増やす。上記の不発条件はあるが、
 -- 英数レイヤーのように物理修飾キーを併用しない操作に限れば実害はない
--- (英数+E の ⌃⌥⌘F16 は DownloadsShelf が自前で受け、F13+¥ の ⌃⌥⌘F17 と F13+C 2回の ⌃⌥⌘F19 は下の表)。
+-- (英数+E の ⌃⌥⌘F16 は DownloadsShelf が自前で受け、F13+¥ の ⌃⌥⌘F17・F13+R の ⌃⌥⌘F18・F13+C 2回の ⌃⌥⌘F19 は下の表)。
 local HYPER = { "ctrl", "alt", "cmd" }
 local TRIGGERS = {
     { key = "f17", fn = function() moveToDisplay("left") end,       desc = "F13+1 左ディスプレイ" },
@@ -218,6 +239,7 @@ local TRIGGERS = {
     { key = "f20", fn = resizeModerate,  desc = "F13+X 1200x750" },
     { mods = HYPER, key = "f17", fn = captureWithChoice, desc = "F13+¥ 範囲指定スクリーンショット" },
     { mods = HYPER, key = "f19", fn = moveToTop,         desc = "F13+C 2回 上ディスプレイ" },
+    { mods = HYPER, key = "f18", fn = function() winlist.cycle(WINLIST_STAGES) end, desc = "F13+R 窓一覧 (Tsuzuri → それ以外 → 閉じる)" },
 }
 
 triggerHotkeys = {}

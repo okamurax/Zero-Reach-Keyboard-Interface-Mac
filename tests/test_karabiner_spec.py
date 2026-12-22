@@ -192,7 +192,7 @@ F13_ROWS = [
     row("q", "⌘close_bracket", par="⌃⌥⌘h"), row("w", "⌘backslash", par="⌃⌥⌘l"),
     row("e", "⌘w"),
     row("a", "⌃⇧tab", par="⌃⌥⌘u"), row("s", "⌃tab", par="⌃⌥⌘o"),
-    row("d", "⇧⌘t"), row("f", "⌘r", par="f5"), row("r", "mission_control"),
+    row("d", "⇧⌘t"), row("f", "⌘r", par="f5"), row("r", "⌃⌥⌘f18"),
     row("g", "vk_none", chrome="⌥⇧g"),
     row("z", "vk_none", chrome="⌥⇧z", par="⌃⌥⌘z"),
     row("v", "vk_none", chrome="⌥⇧v"),
@@ -882,12 +882,12 @@ class Structure(unittest.TestCase):
         ]))
 
     def test_repeat_false_placement(self):
-        """現状仕様として固定: repeat:false はウィンドウ移動の 5 つ (F13+1/2/X/C/C 2回) だけ。
+        """現状仕様として固定: repeat:false はウィンドウ移動の 5 つ (F13+1/2/X/C/C 2回) と、押すたびに開閉する F13+R (Tsuzuri の窓一覧) だけ。
         F13+E (⌘W タブを閉じる)・F13+D (⇧⌘T)・英数+3 (BS) などは押しっぱなしで連打になり得る
         (キーリピートはシミュレーターで真似られないので、付き方だけを固定する)。"""
         with_false = sorted(name(m) for m in CFG.manipulators
                             if any(t.get("repeat") is False for t in m.to))
-        self.assertEqual(with_false, ["R4#3", "R4#32", "R4#33", "R4#4", "R4#5"])
+        self.assertEqual(with_false, ["R4#3", "R4#31", "R4#32", "R4#33", "R4#4", "R4#5"])
         self.assertNotIn("repeat", M(4, 23).to[0])   # F13+E = ⌘W
         self.assertEqual(M(4, 23).to, [{"key_code": "w", "modifiers": ["left_command"]}])
         self.assertNotIn("repeat", M(4, 28).to[0])   # F13+D = ⇧⌘T

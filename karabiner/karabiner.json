@@ -1140,14 +1140,16 @@
                                         "value": 1
                                     }
                                 ],
-                                "description": "F13+R = Mission Control",
+                                "description": "F13+R = Ctrl+Opt+Cmd+F18 (Tsuzuri の窓だけを Mission Control のように並べる。HS の winlist.lua。Mission Control はタスクバーの空き領域の右クリック)",
                                 "from": {
                                     "key_code": "r",
                                     "modifiers": { "optional": ["any"] }
                                 },
                                 "to": [
                                     {
-                                        "key_code": "mission_control"
+                                        "key_code": "f18",
+                                        "modifiers": ["left_control", "left_option", "left_command"],
+                                        "repeat": false
                                     }
                                 ],
                                 "type": "basic"
