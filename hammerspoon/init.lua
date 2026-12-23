@@ -185,9 +185,10 @@ end
 -- 2回押しの判定は Karabiner 側 (HS は状態を持たない)。1回目の F19 で母艦へ移った後にここで上へ移す。
 -- 直後だと母艦への移動 (狭い幅) が後から効いて、上の画面で幅が足りなくなる。
 -- 0.3 秒後にもう一度合わせる (合っていれば moveToDisplay の無駄打ち防止で何もしない)
+local topTimer  -- 待つ間に GC されて 2 回目が呼ばれなくならないよう保持する
 local function moveToTop()
     moveToDisplay("top")
-    hs.timer.doAfter(0.3, function() moveToDisplay("top") end)
+    topTimer = hs.timer.doAfter(0.3, function() moveToDisplay("top") end)
 end
 
 -- F13+R (⌃⌥⌘F18): 窓を Mission Control のように並べて選ぶ (winlist.lua)。

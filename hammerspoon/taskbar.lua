@@ -1020,7 +1020,7 @@ refresh = function()
                         end
                     end
                     -- どのアイテムにも当たらなかった = 空き領域。
-                    -- 右クリック → Mission Control をトグル (F13+R と同じ。キー送出なしの hs.spaces のAPI)。
+                    -- 右クリック → Mission Control をトグル (キー送出なしの hs.spaces のAPI)。
                     -- canvas はボタンを区別せず全部 mouseDown で来るので、押されているボタンを見て分ける
                     if hs.eventtap.checkMouseButtons().right then
                         hs.spaces.toggleMissionControl()

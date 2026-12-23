@@ -787,7 +787,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
     let shelfLeftLabel = NSTextField(labelWithString: "")
     let shelfRightLabel = NSTextField(labelWithString: "")
     var shelfSendButtons: [NSButton] = []
-    var transferring = false   // コピー・移動の最中 (全部の送るボタンを止める)
+    var transferring = false   // コピー・移動の最中 (送る・名前を変更・削除のボタンを全部止める)
     var columns: ColumnSplitView!   // 左の列・左ファイラー・右ファイラー・シェルフ。仕切りは動かせる
     var placed = false              // 窓の位置・大きさと列の仕切りを戻したか (初めて出す時に 1 回だけ)
     let preview = QLPreviewView(frame: .zero, style: .normal)!   // 選択が 1 つの時、その中身を出す
@@ -1533,8 +1533,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
         shelfRightLabel.toolTip = dests[1].path
         let has = !collection.selectionIndexPaths.isEmpty
         for b in shelfSendButtons { b.isEnabled = has && !transferring }
-        trashButton?.isEnabled = has
-        renameButton?.isEnabled = renameTarget != nil
+        trashButton?.isEnabled = has && !transferring
+        renameButton?.isEnabled = renameTarget != nil && !transferring
         writeClaudeState()
     }
 
@@ -1684,7 +1684,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
         let verb = move ? "移動" : "コピー"
         let conflicts = transferConflictList(urls, into: dest, move: move)   // 中身は ShelfLogic.swift
         let run = { (keepBoth: Bool) in
-            self.transferring = true   // 終わるまで全部の送るボタンを止める
+            self.transferring = true   // 終わるまで全部のボタンを止める
             self.filers.forEach { $0.setBusy("\(verb)中…") }
             self.refreshBars()
             DispatchQueue.global(qos: .userInitiated).async {
@@ -1734,7 +1734,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
 
     // 名前の変更 (シェルフ・ファイラーの「名前を変更」)。変えたら done に新しい場所を渡す
     func renameItem(_ src: URL, done: @escaping (URL) -> Void) {
-        guard window.attachedSheet == nil else { return }
+        guard window.attachedSheet == nil, !transferring else { return }   // ボタンを止めていても Enter で来る
         let isFolder = (try? src.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]))
             .map { $0.isDirectory == true && $0.isPackage != true } ?? false
         let old = src.lastPathComponent

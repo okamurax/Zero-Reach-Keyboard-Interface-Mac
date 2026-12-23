@@ -6,7 +6,12 @@ chrome.commands.onCommand.addListener(async (command) => {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab) return;
     if (tab.splitViewId != null && tab.splitViewId !== -1) {
-        await chrome.tabs.unsplit(tab.splitViewId);
+        // 押した直後に分割が解けていたなどで断られた時は何もしない
+        try {
+            await chrome.tabs.unsplit(tab.splitViewId);
+        } catch {
+            // 何もしない
+        }
         return;
     }
     const [right] = await chrome.tabs.query({ windowId: tab.windowId, index: tab.index + 1 });

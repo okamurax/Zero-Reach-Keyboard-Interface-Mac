@@ -66,12 +66,13 @@ describe("Chrome が断った時", () => {
         await assert.doesNotReject(s.command("toggle-split"));
         assert.deepEqual(s.calls.at(-1), ["createSplit", [10, 11]]);
     });
-    it("現状仕様として固定: unsplit が断られた時は reject が漏れる (README に定めが無い)", async () => {
+    it("unsplit が断られても何もしない (右隣との分割にも進まない)", async () => {
         const s = loadSplit({
             query: tabs({ ...ACTIVE, splitViewId: 3 }, RIGHT),
             unsplit: () => { throw new Error("No split view with id 3"); },
         });
-        await assert.rejects(s.command("toggle-split"), /No split view/);
+        await assert.doesNotReject(s.command("toggle-split"));
+        assert.deepEqual(s.calls, [["query", { active: true, currentWindow: true }], ["unsplit", 3]]);
     });
     it("現状仕様として固定: tabs.query の失敗は reject が漏れる", async () => {
         const s = loadSplit({ query: () => { throw new Error("query failed"); } });
