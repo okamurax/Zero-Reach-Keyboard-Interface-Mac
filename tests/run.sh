@@ -22,8 +22,10 @@ check() {
 BIN=$(mktemp -d)
 WORK=$(mktemp -d)
 DS_VOL=""
+EX_VOL=""
 cleanup() {
     if [ -n "$DS_VOL" ]; then hdiutil detach "$DS_VOL" -quiet -force 2>/dev/null || true; fi
+    if [ -n "$EX_VOL" ]; then hdiutil detach "$EX_VOL" -quiet -force 2>/dev/null || true; fi
     chmod -R u+rwx "$WORK" 2>/dev/null || true
     rm -rf "$BIN" "$WORK"
 }
@@ -61,10 +63,17 @@ if hdiutil create -size 8m -fs APFS -volname dsxvol -quiet "$WORK/x.dmg" && mkdi
     && hdiutil attach -nobrowse -noverify -mountpoint "$WORK/xvol" "$WORK/x.dmg" >/dev/null; then
     DS_VOL="$WORK/xvol"
 fi
+# 上書き禁止の付け替え (RENAME_EXCL) に対応しないボリュームとして exFAT (同上)
+if hdiutil create -size 8m -fs ExFAT -volname dsexfat -quiet "$WORK/e.dmg" && mkdir "$WORK/evol" \
+    && hdiutil attach -nobrowse -noverify -mountpoint "$WORK/evol" "$WORK/e.dmg" >/dev/null; then
+    EX_VOL="$WORK/evol"
+fi
 mkdir "$WORK/t"
 check shelf_logic   env TMPDIR="$WORK/t/" "$BIN/shelf_logic_test"
 check transfer_more env TMPDIR="$WORK/t/" DS_XVOL="$DS_VOL" "$BIN/transfer_more_test"
-check rename_more   env TMPDIR="$WORK/t/" "$BIN/rename_more_test"
+check rename_more   env TMPDIR="$WORK/t/" DS_EXFAT="$EX_VOL" "$BIN/rename_more_test"
+check build_video_trimmer_test swiftc -O -parse-as-library -o "$BIN/video_trimmer_test" downloads-shelf/VideoTrimmer.swift downloads-shelf/TransferFiles.swift tests/ds_testkit.swift tests/video_trimmer_test.swift
+check video_trimmer env TMPDIR="$WORK/t/" "$BIN/video_trimmer_test"
 
 # 配り忘れの確認 (検査はリポジトリ側に対して行うため、配布先が古いと実機と食い違う)
 if ! cmp -s karabiner/karabiner.json "$HOME/.config/karabiner/karabiner.json"; then

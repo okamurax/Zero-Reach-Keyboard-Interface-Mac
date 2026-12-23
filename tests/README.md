@@ -51,7 +51,8 @@ SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk swiftc -typecheck 
 | `test_winlist.lua` | winlist.lua (F13+R の窓一覧。集める窓、並べ方、出す・選ぶ・閉じる、× で窓を閉じる、Tsuzuri → それ以外 → 閉じるの段、前に撮った絵と次の段の準備) |
 | `rename_fuzz.swift`、`transfer_test.swift` | DownloadsShelf の名前の変更のファズ、コピー・移動 |
 | `ds_testkit.swift` | DownloadsShelf のテストの共通の道具 (印、機能 × 種類の件数表、子プロセスで回す仕組み) |
-| `shelf_logic_test.swift`、`transfer_more_test.swift`、`rename_more_test.swift` | DownloadsShelf の箱・検索・並び・ファイラー・コピー・移動・名前の変更 |
+| `shelf_logic_test.swift`、`transfer_more_test.swift`、`rename_more_test.swift` | DownloadsShelf の箱・検索・並び・ファイラー・コピー・移動・名前の変更 (exFAT のディスクイメージでの変更も) |
+| `video_trimmer_test.swift` | 動画の切り出し。合成した動画を本物の書き出しに通し、残ったコマが元の何コマ目かまで見る (ffmpeg が無ければ飛ばす) |
 | `TEST-PLAN.md`、`TEST-REPORT.md` | 前回のフルテストの計画と結果 |
 | `fortivpn-menu/tests/` | FortiVPNMenu のテスト (独立したサブプロジェクトなので別置き。中身は同フォルダの run.sh の冒頭) |
 
@@ -103,4 +104,4 @@ SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk swiftc -typecheck 
 - Karabiner の実機での細かい動き (キーリピート、lazy、修飾キーを押したままにしておくか)。EventViewer で手で確かめる
 - 画面そのもの (QuickLook、動画の切り出し、ターミナルの表示、メニュー)、本物の Chrome、Hammerspoon の本物の描画と HTTP サーバー
 - 実際の VPN 接続と root での setup.sh
-- APFS 以外のディスク (HFS+、大文字小文字を区別するディスク、SMB、exFAT)。RenameFile の書き方違いのやり直しの処理は HFS+ でしか通らない
+- APFS 以外のディスク (HFS+、大文字小文字を区別するディスク、SMB。exFAT は名前の変更だけ試している)。RenameFile の書き方違いのやり直しの処理は HFS+ でしか通らない

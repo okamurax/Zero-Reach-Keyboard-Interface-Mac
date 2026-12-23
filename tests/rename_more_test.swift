@@ -23,8 +23,41 @@ enum RenameMoreTest {
         sameFileTests()
         concurrencyTest()
         kindsFuzz()
+        exfatTests()
         removeTestRoot()
         finish("rename_more")
+    }
+
+    // MARK: - RENAME_EXCL に対応しないボリューム (DS_EXFAT に exFAT の場所があれば)
+
+    static func exfatTests() {
+        guard let vol = ProcessInfo.processInfo.environment["DS_EXFAT"].flatMap({ $0.isEmpty ? nil : URL(fileURLWithPath: $0) }) else {
+            print("  (DS_EXFAT が無いので exFAT の検査は飛ばす)")
+            return
+        }
+        func dir(_ name: String) -> URL { mkdir(vol, name) }
+        test(F_REN, .ep, "exFAT: ファイルとフォルダの名前を変えられる。大文字小文字だけの違いも") {
+            let d = dir("ok")
+            let a = put(d, "a.txt", "A")
+            expectEqual(renameInPlace(a, to: "b.txt"), .renamed(d.appendingPathComponent("b.txt")))
+            expectEqual(renameInPlace(d.appendingPathComponent("b.txt"), to: "B.txt"), .renamed(d.appendingPathComponent("B.txt")))
+            put(mkdir(d, "x"), "in.txt", "I")
+            let y = d.appendingPathComponent("y")   // できてから作ると末尾に / が付いて比べられない
+            expectEqual(renameInPlace(d.appendingPathComponent("x"), to: "y"), .renamed(y))
+            expectEqual(tree(d).filter { !$0.key.contains("._") }, ["B.txt": "A", "y": tree(d)["y"] ?? "無い", "y/in.txt": "I"])
+        }
+        test(F_REN, .error, "exFAT: 同じ名前があれば上書きしない (書き方違い・フォルダも)。元が無ければ ENOENT") {
+            let d = dir("ng")
+            let a = put(d, "a.txt", "A")
+            put(d, "b.txt", "B")
+            let x = mkdir(d, "x")
+            _ = mkdir(d, "y")
+            let before = tree(d)
+            for n in ["b.txt", "B.TXT", "y"] { expectEqual(renameInPlace(a, to: n), .failed("同じ名前のファイルが既にあります。"), n) }
+            expectEqual(renameInPlace(x, to: "y"), .failed("同じ名前のファイルが既にあります。"), "空のフォルダ")
+            expectEqual(renameInPlace(d.appendingPathComponent("gone"), to: "z"), .failed(String(cString: strerror(ENOENT))))
+            expectEqual(tree(d), before)
+        }
     }
 
     // MARK: - 名前の決まり

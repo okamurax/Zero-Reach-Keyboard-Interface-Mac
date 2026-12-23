@@ -7,6 +7,8 @@
 //   調べてから変えるまでの間に同名ができても上書きしない
 // - 大文字小文字・濁点の合成/分解だけが違う名前は、APFS では同じファイルを指すので RENAME_EXCL が「既にある」で
 //   失敗する。変更先が元と同じファイル (同じデバイス・inode) だと確かめた時だけ、RENAME_EXCL 無しで変える
+// - RENAME_EXCL に対応しないボリューム (exFAT など) では、同名が無いことを調べてから変える (大文字小文字だけの違いは上と同じ)。
+//   調べてから変えるまでの間の上書きの隙は残る (TransferFiles.swift の移動と同じ)
 // - 名前は区切り文字 (/ と :)・先頭の .・改行などの制御文字・255 バイト超を拒否する (: は Finder では / に見え、. 始まりは隠しファイルになる)
 
 import Foundation
@@ -27,7 +29,9 @@ func renameInPlace(_ src: URL, to name: String) -> RenameOutcome {
     // 置き換えを許すのは、同じ名前の書き方違い (大文字小文字・濁点の合成/分解) で同じファイルを指す時だけ。
     // ハードリンクの別名も同じファイルを指すが、そこへの rename(2) は何もせず成功するので「変えた」と嘘になる
     let sameNameSpelling = name.compare(src.lastPathComponent, options: [.caseInsensitive]) == .orderedSame
-    if result != 0 && err == EEXIST && sameNameSpelling && isSameFile(src, dst) {
+    var st = stat()
+    if result != 0 && err == ENOTSUP { err = lstat(dst.path, &st) == 0 ? EEXIST : ENOTSUP }
+    if result != 0 && (err == ENOTSUP || err == EEXIST && sameNameSpelling && isSameFile(src, dst)) {
         result = renamex_np(src.path, dst.path, 0)
         err = errno
     }

@@ -18,8 +18,9 @@ struct CutterView: View {
     @State private var startTime: Double = 0
     @State private var endTime: Double = 0
 
-    // カットはキーフレーム単位。ここに解析したキーフレーム時刻（秒）が入る。
-    @State private var keyframeTimes: [Double] = []
+    // カットはキーフレーム単位。ここに解析したキーフレームが入る。
+    @State private var keyframes: [VideoTrimmer.Keyframe] = []
+    private var keyframeTimes: [Double] { keyframes.map(\.time) }
     @State private var isAnalyzing = true
     @State private var loadTask: Task<Void, Never>?   // 画面が消えたら取り消す (動画を次々選んだ時に全ファイル走査が積み上がらないように)
 
@@ -243,12 +244,12 @@ struct CutterView: View {
 
         loadTask = Task {
             let seconds = await VideoTrimmer.duration(of: url)
-            let keyframes = await VideoTrimmer.keyframeTimes(of: url)
+            let found = await VideoTrimmer.keyframes(of: url)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 duration = seconds
-                keyframeTimes = keyframes
-                startTime = keyframes.first ?? 0
+                keyframes = found
+                startTime = found.first?.time ?? 0
                 endTime = seconds
                 updateEndBoundary()
                 isAnalyzing = false
@@ -413,7 +414,7 @@ struct CutterView: View {
 
         Task {
             do {
-                try await VideoTrimmer.export(sourceURL: url, ranges: ranges, outputURL: outputURL)
+                try await VideoTrimmer.export(sourceURL: url, ranges: ranges, keyframes: keyframes, outputURL: outputURL)
                 await MainActor.run {
                     isExporting = false
                     isError = false

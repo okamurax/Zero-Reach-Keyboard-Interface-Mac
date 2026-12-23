@@ -88,7 +88,8 @@ enum VideoTrimmer {
 
     /// 複数の時間範囲 (秒・昇順) を順につないで、再エンコードなしで書き出す。
     /// 範囲の切れ目はキーフレームにしておくこと (間のフレームを作り直さないので、キーフレーム以外から始めると映像が崩れる)
-    static func export(sourceURL: URL, ranges: [(start: Double, end: Double)], outputURL: URL) async throws {
+    /// keyframes は keyframes(of:) の結果 (終わりのコマを数えて止めるのに使う)
+    static func export(sourceURL: URL, ranges: [(start: Double, end: Double)], keyframes: [Keyframe], outputURL: URL) async throws {
         guard !ranges.isEmpty, ranges.allSatisfy({ $0.end > $0.start }) else { throw TrimError.invalidRange }
 
         if FileManager.default.fileExists(atPath: outputURL.path) {
@@ -108,7 +109,7 @@ enum VideoTrimmer {
         try? FileManager.default.removeItem(at: partURL)
         do {
             if let ffmpeg = ffmpegPath() {
-                try await runFFmpeg(ffmpeg, source: sourceURL, ranges: ranges, output: partURL)
+                try await runFFmpeg(ffmpeg, source: sourceURL, ranges: ranges, keyframes: keyframes, output: partURL)
             } else {
                 try await runAVExport(source: sourceURL, ranges: ranges, output: partURL)
             }
@@ -136,9 +137,10 @@ enum VideoTrimmer {
     /// ffmpeg で範囲を stream copy で切り出す。範囲が複数なら、範囲ごとに一時ファイルへ切り出してから concat でつなぐ。
     /// (1 回で同じファイルの複数範囲を concat の inpoint / outpoint で取ると、B フレームのある動画でつなぎ目のフレームが
     /// 重複・欠落した。2 段にすると書き込みが倍になるが、再エンコードなしなので 1.4GB で 1.3 秒程度)
-    private static func runFFmpeg(_ ffmpeg: String, source: URL, ranges: [(start: Double, end: Double)], output: URL) async throws {
+    private static func runFFmpeg(_ ffmpeg: String, source: URL, ranges: [(start: Double, end: Double)],
+                                  keyframes: [Keyframe], output: URL) async throws {
         if ranges.count == 1 {
-            try await runFFmpeg(ffmpeg, arguments: cutArguments(source: source, range: ranges[0], output: output))
+            try await runFFmpeg(ffmpeg, arguments: cutArguments(source: source, range: ranges[0], keyframes: keyframes, output: output))
             return
         }
 
@@ -152,7 +154,7 @@ enum VideoTrimmer {
         }
 
         for (range, part) in zip(ranges, parts) {
-            try await runFFmpeg(ffmpeg, arguments: cutArguments(source: source, range: range, output: part))
+            try await runFFmpeg(ffmpeg, arguments: cutArguments(source: source, range: range, keyframes: keyframes, output: part))
         }
         let list = parts.map { "file '" + $0.path.replacingOccurrences(of: "'", with: "'\\''") + "'\n" }.joined()
         try list.write(to: listURL, atomically: true, encoding: .utf8)
@@ -164,12 +166,17 @@ enum VideoTrimmer {
     }
 
     /// 1 つの範囲を stream copy で切り出す ffmpeg の引数。
-    private static func cutArguments(source: URL, range: (start: Double, end: Double), output: URL) -> [String] {
-        [
+    /// 終わりは -t だけだと、B フレームのある動画で次のキーフレームから先が数コマ混ざる (-t は並べ替え前の時刻で比べるため)。
+    /// なので映像はコマ数 (-frames:v) で止める。-t は音声のため
+    private static func cutArguments(source: URL, range: (start: Double, end: Double), keyframes: [Keyframe], output: URL) -> [String] {
+        var args = [
             "-y",
             "-ss", String(format: "%.6f", range.start),   // 入力側シーク（キーフレーム精度・高速）
             "-i", source.path,
             "-t", String(format: "%.6f", range.end - range.start),
+        ]
+        if let n = frameCount(of: range, in: keyframes) { args += ["-frames:v", String(n)] }
+        return args + [
             "-map", "0:v?", "-map", "0:a?",          // 映像・音声のみ（あれば）コピー
             "-c", "copy",                            // 再エンコードなし
             "-avoid_negative_ts", "make_zero",
@@ -292,9 +299,23 @@ enum VideoTrimmer {
         return CMTimeGetSeconds(duration)
     }
 
-    /// 動画のキーフレーム（同期サンプル）の表示時刻（秒）を昇順で取得する。
+    /// 範囲に入る映像のコマ数。終わりがキーフレームでない (動画の末尾) か、始まりが分からなければ nil (最後まで写す)
+    static func frameCount(of range: (start: Double, end: Double), in keyframes: [Keyframe]) -> Int? {
+        func at(_ time: Double) -> Keyframe? { keyframes.first { abs($0.time - time) < 0.001 } }
+        guard let end = at(range.end), let start = range.start <= 0 ? keyframes.first : at(range.start),
+              end.index > start.index else { return nil }
+        return end.index - start.index
+    }
+
+    /// 1 つのキーフレーム。time は画面に出る時刻 (秒。プレーヤー・ffmpeg と同じ)、index はファイルに入っている順で何コマ目か
+    struct Keyframe {
+        var time: Double
+        var index: Int
+    }
+
+    /// 動画のキーフレーム（同期サンプル）を時刻の昇順で取得する。
     /// 圧縮サンプルの属性だけを読むためデコードは行わず、比較的高速。
-    static func keyframeTimes(of url: URL) async -> [Double] {
+    static func keyframes(of url: URL) async -> [Keyframe] {
         let asset = AVURLAsset(url: url)
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
               let reader = try? AVAssetReader(asset: asset) else {
@@ -308,20 +329,27 @@ enum VideoTrimmer {
         reader.add(output)
         guard reader.startReading() else { return [] }
 
-        var times: [Double] = []
+        var found: [Keyframe] = []
+        var index = 0
         while let sample = output.copyNextSampleBuffer() {
             if Task.isCancelled { reader.cancelReading(); return [] }   // 全サンプルを読むので、途中で止められるように
-            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            let count = CMSampleBufferGetNumSamples(sample)
+            if count == 0 { continue }   // 編集の切れ目や終わりの印。コマではない
+            // Output の付かない時刻はファイルの中の時刻で、画面に出る時刻とずれる (B フレームのある動画で 2 コマほど、
+            // 映像が遅れて始まる動画ではその分も)
+            let pts = CMSampleBufferGetOutputPresentationTimeStamp(sample)
             if isSyncSample(sample), pts.isValid {
-                times.append(CMTimeGetSeconds(pts))
+                // 頭を切り詰めた動画では、最初のキーフレームが画面に出る前 (負の時刻) にある
+                found.append(Keyframe(time: max(0, CMTimeGetSeconds(pts)), index: index))
             }
+            index += count
         }
         reader.cancelReading()
 
         // 昇順に並べ、ごく近接した重複（1ms 未満）を除去する。
-        var result: [Double] = []
-        for time in times.sorted() where result.last.map({ time - $0 > 0.001 }) ?? true {
-            result.append(time)
+        var result: [Keyframe] = []
+        for k in found.sorted(by: { $0.time < $1.time }) where result.last.map({ k.time - $0.time > 0.001 }) ?? true {
+            result.append(k)
         }
         return result
     }
