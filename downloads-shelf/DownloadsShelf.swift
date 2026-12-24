@@ -392,6 +392,9 @@ final class BoxHeader: NSView, NSCollectionViewElement, NSTextFieldDelegate {
         layer?.backgroundColor = (on ? mmHeader.blended(withFraction: 0.08, of: .white)! : mmHeader).cgColor
     }
 
+    // 他のアプリを使っていた直後でも、最初のクリックで開閉する (標準では窓を前に出すだけで終わる)
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     // 並び替えボタンから右 (ボタンの並ぶ所) は、ボタンの隙間を押しても開閉・並べ替えにしない
     override func mouseDown(with event: NSEvent) {
         if convert(event.locationInWindow, from: nil).x >= sortName.frame.minX { return }
@@ -1271,7 +1274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
             collection.autoscroll(with: ev)
             let p = collection.convert(ev.locationInWindow, from: nil)
             if ghost == nil {
-                guard abs(p.y - start.y) > 3 else { continue }
+                guard abs(p.y - start.y) > 10 else { continue }   // 狭いと、押しながら少し動いただけでクリックが効かなくなる
                 header.setHover(false)
                 guard let rep = header.bitmapImageRepForCachingDisplay(in: header.bounds) else { return }
                 header.cacheDisplay(in: header.bounds, to: rep)
