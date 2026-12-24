@@ -995,7 +995,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
         let saved = (d.array(forKey: "columnDividers") as? [Double])?.map { CGFloat($0) }
         let positions = saved?.count == 3 ? saved!
             : [leftWidth, leftWidth + 1 + filerWidth, leftWidth + 2 + 2 * filerWidth]
-        for (i, x) in positions.enumerated() { columns.setPosition(x, ofDividerAt: i) }
+        // 1 本動かすたびに他の列の幅も配り直されるので、その都度並びを確定させる。
+        // 1 周目は右隣の列がまだ狭くて途中で止まることがあるので、2 周する
+        for _ in 0..<2 {
+            for (i, x) in positions.enumerated() {
+                columns.setPosition(x, ofDividerAt: i)
+                columns.layoutSubtreeIfNeeded()
+            }
+        }
         placed = true
     }
 
