@@ -117,13 +117,17 @@ test("init.load", "異常系", "ホットキー 1 個の登録に失敗 → そ�
     eq(tb.refreshes, 1, "ほかのホットキーは動く")
 end)
 
-test("init.load", "同値分割", "DownloadsShelf: 動いていなければ open -g -b で裏で起動、動いていれば何もしない", function()
-    boot()
-    local tasks = F.world().tasks
-    eq(#tasks, 1)
-    eq({ tasks[1].path, tasks[1].args, tasks[1].started }, { "/usr/bin/open", { "-g", "-b", "local.zero-reach.downloads-shelf" }, true })
-    boot({ before = function(w) w.running["local.zero-reach.downloads-shelf"] = F.newApp({ bundle = "x" }) end })
-    eq(#F.world().tasks, 0)
+test("init.load", "同値分割", "DownloadsShelf・DragTray: 動いていない方だけ open -g -b で裏で起動、両方動いていれば何もしない", function()
+    local SHELF, TRAY = "local.zero-reach.downloads-shelf", "local.zero-reach.drag-tray"
+    for _, c in ipairs({ { {}, { SHELF, TRAY } }, { { SHELF }, { TRAY } }, { { TRAY }, { SHELF } }, { { SHELF, TRAY }, {} } }) do
+        boot({ before = function(w) for _, id in ipairs(c[1]) do w.running[id] = F.newApp({ bundle = "x" }) end end })
+        local got = {}
+        for _, t in ipairs(F.world().tasks) do
+            eq({ t.path, t.args[1], t.args[2], t.started }, { "/usr/bin/open", "-g", "-b", true })
+            got[#got + 1] = t.args[3]
+        end
+        eq(got, c[2])
+    end
 end)
 
 test("init.load", "異常系", "notify.start の中の例外 (待ち受けを作れない) で init.lua の残り (ホットキー・中クリック入替・監視) が登録されなくなってはいけない", function()

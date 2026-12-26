@@ -219,6 +219,7 @@ F13_ROWS = [
 TAB_ROWS = [
     row("q", "escape"), row("1", "period"), row("3", "delete_or_backspace"),
     row("4", "return_or_enter"), row("w", "⌘f14"), row("e", "⌃⌥⌘f16"),
+    row("d", "⌃⌥⌘f20"),
     row(EISUU, "japanese_kana", par="⌃⌥⌘k"),
     # 現状仕様として固定: 英数レイヤーに受け皿の無いキーは素通り
     row("j", "j", note="素通り"), row("2", "2", note="素通り"), row("t", "t", note="素通り"),
@@ -408,12 +409,12 @@ class DecisionTable(unittest.TestCase):
             ("f21", {"f13_pressed": 1}, FINDER, set(), "R4#18"),
             ("f21", {"f13_pressed": 1, "f21_tap_a": 1}, FINDER, set(), "R4#18"),
             ("f13", {}, FINDER, set(), "R4#0"),
-            ("f13", {"tab_held": 1}, FINDER, set(), "R3#7"),
-            ("f13", {"tab_held": 1}, PCON, set(), "R3#6"),
-            ("f13", {"tab_held": 1}, PWIN, {"left_shift"}, "R3#6"),
-            ("japanese_eisuu", {}, FINDER, set(), "R3#9"),
-            ("japanese_eisuu", {}, PWIN, set(), "R3#8"),
-            ("japanese_eisuu", {"f13_pressed": 1}, PCON, set(), "R3#8"),
+            ("f13", {"tab_held": 1}, FINDER, set(), "R3#8"),
+            ("f13", {"tab_held": 1}, PCON, set(), "R3#7"),
+            ("f13", {"tab_held": 1}, PWIN, {"left_shift"}, "R3#7"),
+            ("japanese_eisuu", {}, FINDER, set(), "R3#10"),
+            ("japanese_eisuu", {}, PWIN, set(), "R3#9"),
+            ("japanese_eisuu", {"f13_pressed": 1}, PCON, set(), "R3#9"),
             ("q", {"tab_held": 1}, FINDER, set(), "R3#0"),
             ("q", {"tab_held": 1, "f13_pressed": 1}, FINDER, set(), "R4#20"),
             ("q", {"tab_held": 1, "f13_pressed": 1}, PWIN, set(), "R4#19"),
@@ -423,6 +424,8 @@ class DecisionTable(unittest.TestCase):
             ("4", {"tab_held": 1}, CHROME, set(), "R3#3"),
             ("w", {"tab_held": 1}, CHROME, set(), "R3#4"),
             ("e", {"tab_held": 1}, CHROME, set(), "R3#5"),
+            ("d", {"tab_held": 1}, PWIN, set(), "R3#6"),
+            ("d", {"tab_held": 1, "f13_pressed": 1}, PWIN, set(), "R4#28"),
             ("c", {"f13_pressed": 1}, FINDER, set(), "R4#33"),
             ("c", {"f13_pressed": 1, "f13_c_tapped": 1}, FINDER, set(), "R4#32"),
             ("c", {"f13_c_tapped": 1}, FINDER, set(), None),
@@ -651,7 +654,7 @@ def reference(sim, phys, held_before):
     kind = ("base" if hold == {} else
             "f13" if list(hold) == [EISUU] and hold[EISUU] is M(4, 0) and v.get("bs_held", 0) == 0
             and phys in F13_REF else
-            "tab" if list(hold) == [TAB] and hold[TAB] in (M(3, 8), M(3, 9)) and phys in TAB_REF else None)
+            "tab" if list(hold) == [TAB] and hold[TAB] in (M(3, 9), M(3, 10)) and phys in TAB_REF else None)
     if kind:
         REF_CHECKS[kind] += 1
     if hold == {}:
@@ -670,7 +673,7 @@ def reference(sim, phys, held_before):
         if phys == "c" and v.get("f13_c_tapped", 0) == 1:
             return ["⌃⌥⌘f19"]
         return as_list(expect_for(F13_REF[phys], app))
-    if list(hold) == [TAB] and hold[TAB] in (M(3, 8), M(3, 9)) and phys in TAB_REF:
+    if list(hold) == [TAB] and hold[TAB] in (M(3, 9), M(3, 10)) and phys in TAB_REF:
         return as_list(expect_for(TAB_REF[phys], app))
     return None
 
@@ -686,7 +689,7 @@ def invariants(sim):
         if not cond:
             errs.append(msg)
     need((v.get("f13_pressed", 0) == 1) == (heldm.get(EISUU) == "R4#0"), "f13_pressed ⇔ F13 を R4#0 で押している")
-    need((v.get("tab_held", 0) == 1) == (heldm.get(TAB) in ("R3#8", "R3#9")), "tab_held ⇔ 英数を押している")
+    need((v.get("tab_held", 0) == 1) == (heldm.get(TAB) in ("R3#9", "R3#10")), "tab_held ⇔ 英数を押している")
     need((v.get("bs_held", 0) == 1) == (heldm.get(KANA) in ("R1#0", "R1#1", "R1#2")), "bs_held ⇔ かなを押している")
     need(v.get("f21_tap_b", 0) == 0 or "R1#0" in pend, "f21_tap_b ⇒ R1#0 の待ち")
     need(v.get("f21_tap_a", 0) == 0 or pend & {"R1#1", "R1#2"}, "f21_tap_a ⇒ R1#1/#2 の待ち")
@@ -875,19 +878,19 @@ class Structure(unittest.TestCase):
         self.assertEqual(sorted(pairs), sorted([
             ("R0#0", "R7#0", "left_command"), ("R0#0", "R7#1", "left_command"),   # draw.io で左Cmd 2 回が効かない
             ("R1#3", "R4#7", "j"), ("R1#4", "R4#8", "k"), ("R1#5", "R4#9", "l"),  # #6
-            ("R3#6", "R4#0", "f13"), ("R3#7", "R4#0", "f13"),                     # 英数+F13 = かな
+            ("R3#7", "R4#0", "f13"), ("R3#8", "R4#0", "f13"),                     # 英数+F13 = かな
             ("R4#32", "R5#0", "c"), ("R4#32", "R5#1", "c"), ("R4#32", "R6#0", "c"), ("R4#32", "R6#1", "c"),
             ("R4#33", "R5#0", "c"), ("R4#33", "R5#1", "c"), ("R4#33", "R6#0", "c"), ("R4#33", "R6#1", "c"),
             ("R4#45", "R8#0", "i"),                                               # F13+Cmd+I は '
         ]))
 
     def test_repeat_false_placement(self):
-        """現状仕様として固定: repeat:false はウィンドウ移動の 5 つ (F13+1/2/X/C/C 2回) と、押すたびに開閉する F13+R (Tsuzuri の窓一覧) だけ。
+        """現状仕様として固定: repeat:false はウィンドウ移動の 5 つ (F13+1/2/X/C/C 2回) と、押すたびに開閉する F13+R (窓一覧)・英数+D (DragTray) だけ。
         F13+E (⌘W タブを閉じる)・F13+D (⇧⌘T)・英数+3 (BS) などは押しっぱなしで連打になり得る
         (キーリピートはシミュレーターで真似られないので、付き方だけを固定する)。"""
         with_false = sorted(name(m) for m in CFG.manipulators
                             if any(t.get("repeat") is False for t in m.to))
-        self.assertEqual(with_false, ["R4#3", "R4#31", "R4#32", "R4#33", "R4#4", "R4#5"])
+        self.assertEqual(with_false, ["R3#6", "R4#3", "R4#31", "R4#32", "R4#33", "R4#4", "R4#5"])
         self.assertNotIn("repeat", M(4, 23).to[0])   # F13+E = ⌘W
         self.assertEqual(M(4, 23).to, [{"key_code": "w", "modifiers": ["left_command"]}])
         self.assertNotIn("repeat", M(4, 28).to[0])   # F13+D = ⇧⌘T
@@ -949,7 +952,7 @@ class Structure(unittest.TestCase):
         self.assertEqual(CFG.simple, SIMPLE_EXPECTED)
 
     def test_counts(self):
-        self.assertEqual([len(r["manipulators"]) for r in CFG.rules], [2, 6, 3, 10, 58, 2, 2, 2, 1, 2])
+        self.assertEqual([len(r["manipulators"]) for r in CFG.rules], [2, 6, 3, 11, 58, 2, 2, 2, 1, 2])
 
 
 # ---------------------------------------------------------------------------
@@ -1009,7 +1012,7 @@ class Readme(unittest.TestCase):
         """README「F13レイヤー | 送出キー」の表 = 設定の出力。"""
         sym = {"⌃": "left_control", "⌥": "left_option", "⌘": "left_command"}
         want = {"`1`": (4, 3), "`2`": (4, 4), "`C`": (4, 33), "`C` 2回 (400ms 以内)": (4, 32), "`X`": (4, 5),
-                "英数+`E`": (3, 5), "`¥`": (4, 55)}
+                "英数+`E`": (3, 5), "英数+`D`": (3, 6), "`¥`": (4, 55)}
         rows = readme_table(["F13レイヤー", "送出キー", "処理"])
         self.assertEqual({c[0] for c in rows}, set(want))
         for cells in rows:

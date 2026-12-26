@@ -75,6 +75,10 @@ check rename_more   env TMPDIR="$WORK/t/" DS_EXFAT="$EX_VOL" "$BIN/rename_more_t
 check build_video_trimmer_test swiftc -O -parse-as-library -o "$BIN/video_trimmer_test" downloads-shelf/VideoTrimmer.swift downloads-shelf/TransferFiles.swift tests/ds_testkit.swift tests/video_trimmer_test.swift
 check video_trimmer env TMPDIR="$WORK/t/" "$BIN/video_trimmer_test"
 
+# --- DragTray (画面には出さない) ---
+check build_drag_tray_test swiftc -O -parse-as-library -o "$BIN/drag_tray_test" drag-tray/TrayLogic.swift drag-tray/DragTray.swift downloads-shelf/TransferFiles.swift tests/ds_testkit.swift tests/drag_tray_test.swift
+check drag_tray env TMPDIR="$WORK/t/" "$BIN/drag_tray_test"
+
 # 配り忘れの確認 (検査はリポジトリ側に対して行うため、配布先が古いと実機と食い違う)
 if ! cmp -s karabiner/karabiner.json "$HOME/.config/karabiner/karabiner.json"; then
     echo "注意: karabiner/karabiner.json が配布先 (~/.config/karabiner/) と違う" >&2

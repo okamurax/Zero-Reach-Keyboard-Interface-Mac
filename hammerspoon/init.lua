@@ -153,9 +153,12 @@ end
 
 -- ~/Downloads の置き場 (自作アプリ DownloadsShelf、downloads-shelf/) を裏で起動しておく。
 -- 英数+E (⌃⌥⌘F16) の出し入れと配置はアプリ自身が Carbon ホットキーで行う。ここは常駐させるだけ。
+-- コピーしたファイルの一覧 (自作アプリ DragTray、drag-tray/。英数+D の ⌃⌥⌘F20) も同じ。
 -- 起動中なら何もしない (HS リロードのたびに open しない)。
-if not hs.application.get("local.zero-reach.downloads-shelf") then
-    hs.task.new("/usr/bin/open", nil, { "-g", "-b", "local.zero-reach.downloads-shelf" }):start()
+for _, id in ipairs({ "local.zero-reach.downloads-shelf", "local.zero-reach.drag-tray" }) do
+    if not hs.application.get(id) then
+        hs.task.new("/usr/bin/open", nil, { "-g", "-b", id }):start()
+    end
 end
 
 -- F13+¥ (⌃⌥⌘F17): 範囲を選んで撮影し、クリップボードかファイル (~/Downloads) かをその場で選ぶ。
@@ -231,7 +234,7 @@ local WINLIST_STAGES = {
 -- F16〜F20 を使い切り、macOS には F21 以降のキーコードが無いため、以降は
 -- Ctrl+Opt+Cmd+F16 のように修飾付きで増やす。上記の不発条件はあるが、
 -- 英数レイヤーのように物理修飾キーを併用しない操作に限れば実害はない
--- (英数+E の ⌃⌥⌘F16 は DownloadsShelf が自前で受け、F13+¥ の ⌃⌥⌘F17・F13+R の ⌃⌥⌘F18・F13+C 2回の ⌃⌥⌘F19 は下の表)。
+-- (英数+E の ⌃⌥⌘F16 は DownloadsShelf、英数+D の ⌃⌥⌘F20 は DragTray が自前で受け、F13+¥ の ⌃⌥⌘F17・F13+R の ⌃⌥⌘F18・F13+C 2回の ⌃⌥⌘F19 は下の表)。
 local HYPER = { "ctrl", "alt", "cmd" }
 local TRIGGERS = {
     { key = "f17", fn = function() moveToDisplay("left") end,       desc = "F13+1 左ディスプレイ" },

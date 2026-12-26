@@ -2,7 +2,7 @@
 
 1. 動作の確認: 過去に壊れた / 壊れやすい操作を、シミュレーターで押して出力を確かめる
 2. 静的な検査: Karabiner 付属の lint、絶対に当たらない設定、レイヤーの受け皿の抜け、トンネルの数字
-3. ファイル間の整合: Karabiner が送るキーと、Hammerspoon / DownloadsShelf / AHK / Chrome 拡張が受けるキー
+3. ファイル間の整合: Karabiner が送るキーと、Hammerspoon / DownloadsShelf / DragTray / AHK / Chrome 拡張が受けるキー
 4. ファズ: 押す/離す・アプリ切替・入力切替を乱数で流し、全部離して待った後に変数が残らないか
 
 ファズの回数と乱数の種は FUZZ_N / FUZZ_SEED で変えられる (既定 1 万回、種 1)。
@@ -29,6 +29,7 @@ import karabiner_sim as ks  # noqa: E402
 KARABINER_JSON = os.environ.get("KARABINER_JSON") or os.path.join(ROOT, "karabiner", "karabiner.json")
 INIT_LUA = os.path.join(ROOT, "hammerspoon", "init.lua")
 SHELF_SWIFT = os.path.join(ROOT, "downloads-shelf", "DownloadsShelf.swift")
+TRAY_SWIFT = os.path.join(ROOT, "drag-tray", "DragTray.swift")
 AHK = os.path.join(ROOT, "karabiner", "assets", "ahk", "parallels_window_move.ahk")
 CHROME_EXT = os.path.join(ROOT, "chrome-extension")
 # 置き場所は Karabiner の版で違う (新しい版はアプリの中)。見つかった方を使う
@@ -269,12 +270,16 @@ def hs_receivers():
     return recv
 
 
-def shelf_receivers():
-    src = read(SHELF_SWIFT)
+def app_receivers():
+    """自作アプリが Carbon ホットキーで直接受けるキー。"""
+    names = {"controlKey": "control", "optionKey": "option", "cmdKey": "command", "shiftKey": "shift"}
     recv = {}
-    for key, mods in re.findall(r"RegisterEventHotKey\(UInt32\(kVK_(\w+)\),\s*UInt32\(([^)]*)\)", src):
-        names = {"controlKey": "control", "optionKey": "option", "cmdKey": "command", "shiftKey": "shift"}
-        recv[norm(key, [names[x.strip()] for x in mods.split("|")])] = "DownloadsShelf.swift"
+    for path, pattern in [(SHELF_SWIFT, r"RegisterEventHotKey\(UInt32\(kVK_(\w+)\),\s*UInt32\(([^)]*)\)"),
+                          (TRAY_SWIFT, r"hotKey = register\(kVK_(\w+), ([^,]*),")]:
+        found = re.findall(pattern, read(path))
+        assert found, path
+        for key, mods in found:
+            recv[norm(key, [names[x.strip()] for x in mods.split("|")])] = os.path.basename(path)
     return recv
 
 
@@ -308,13 +313,13 @@ def chrome_shortcuts():
 class CrossFile(unittest.TestCase):
 
     def test_every_tunnel_has_receiver(self):
-        recv = {**hs_receivers(), **shelf_receivers(), **ahk_receivers()}
+        recv = {**hs_receivers(), **app_receivers(), **ahk_receivers()}
         sent = karabiner_tunnels()
         missing = [f"{k} {sorted(m)} ← {labels[0]}" for (k, m), labels in sent.items() if (k, m) not in recv]
         self.assertEqual(missing, [], "Karabiner が送るのに誰も受けないキー")
 
     def test_every_receiver_has_sender(self):
-        recv = {**hs_receivers(), **shelf_receivers(), **ahk_receivers()}
+        recv = {**hs_receivers(), **app_receivers(), **ahk_receivers()}
         sent = karabiner_tunnels()
         orphan = [f"{k} {sorted(m)} ({where})" for (k, m), where in recv.items() if (k, m) not in sent]
         self.assertEqual(orphan, [], "受け手だけあって Karabiner が送らないキー")

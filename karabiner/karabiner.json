@@ -139,7 +139,7 @@
                         ]
                     },
                     {
-                        "description": "英数キー単押し=英数 (Parallels では Win IME OFF)、英数+F13=かな (Parallels では Win IME ON)、英数+Q=ESC、英数+1=.、英数+3=BS、英数+4=Enter、英数+W=Spotlight(Cmd+F14)、英数+E=DownloadsShelf、いずれもMac/Parallels両対応",
+                        "description": "英数キー単押し=英数 (Parallels では Win IME OFF)、英数+F13=かな (Parallels では Win IME ON)、英数+Q=ESC、英数+1=.、英数+3=BS、英数+4=Enter、英数+W=Spotlight(Cmd+F14)、英数+E=DownloadsShelf、英数+D=DragTray、いずれもMac/Parallels両対応",
                         "manipulators": [
                             {
                                 "conditions": [
@@ -273,6 +273,33 @@
                                     {
                                         "key_code": "f16",
                                         "modifiers": ["left_control", "left_option", "left_command"]
+                                    }
+                                ],
+                                "type": "basic"
+                            },
+                            {
+                                "conditions": [
+                                    {
+                                        "name": "tab_held",
+                                        "type": "variable_if",
+                                        "value": 1
+                                    },
+                                    {
+                                        "name": "f13_pressed",
+                                        "type": "variable_unless",
+                                        "value": 1
+                                    }
+                                ],
+                                "description": "英数+D = Ctrl+Opt+Cmd+F20 (コピーしたファイルの一覧 DragTray をカーソルの横に出す・隠す)。DragTray 自身の Carbon ホットキーで受ける。Mac/Parallels両対応",
+                                "from": {
+                                    "key_code": "d",
+                                    "modifiers": { "optional": ["any"] }
+                                },
+                                "to": [
+                                    {
+                                        "key_code": "f20",
+                                        "modifiers": ["left_control", "left_option", "left_command"],
+                                        "repeat": false
                                     }
                                 ],
                                 "type": "basic"
