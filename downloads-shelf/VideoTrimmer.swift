@@ -1,9 +1,11 @@
 import AVFoundation
+import Combine
 import Foundation
 import os.log
 
 /// 動画のトリミング処理をまとめたユーティリティ。
 /// 速度重視のため再エンコードせず、パススルー（ストリームコピー）でカットする。
+/// 縞 (インターレース) を消す時だけ、カットした後に映像を作り直す。
 enum VideoTrimmer {
 
     enum TrimError: LocalizedError {
@@ -86,11 +88,14 @@ enum VideoTrimmer {
         return String(decoding: units, as: UTF16.self)
     }
 
-    /// 複数の時間範囲 (秒・昇順) を順につないで、再エンコードなしで書き出す。
+    /// 複数の時間範囲 (秒・昇順) を順につないで、再エンコードなしで書き出す。deinterlace なら、その後で縞を消す (映像だけ作り直す)。
     /// 範囲の切れ目はキーフレームにしておくこと (間のフレームを作り直さないので、キーフレーム以外から始めると映像が崩れる)
     /// keyframes は keyframes(of:) の結果 (終わりのコマを数えて止めるのに使う)
-    static func export(sourceURL: URL, ranges: [(start: Double, end: Double)], keyframes: [Keyframe], outputURL: URL) async throws {
+    /// progress には、縞を消す間だけ、どこまで進んだか (0〜1) を渡す (写すだけの部分は数秒なので知らせない)
+    static func export(sourceURL: URL, ranges: [(start: Double, end: Double)], keyframes: [Keyframe], deinterlace: Bool = false, outputURL: URL,
+                       progress: @escaping (Double) -> Void = { _ in }) async throws {
         guard !ranges.isEmpty, ranges.allSatisfy({ $0.end > $0.start }) else { throw TrimError.invalidRange }
+        if deinterlace, ffmpegPath() == nil { throw TrimError.exportFailed("縞を消すには ffmpeg のインストールが必要です") }
 
         if FileManager.default.fileExists(atPath: outputURL.path) {
             try? FileManager.default.removeItem(at: outputURL)
@@ -112,6 +117,10 @@ enum VideoTrimmer {
                 try await runFFmpeg(ffmpeg, source: sourceURL, ranges: ranges, keyframes: keyframes, output: partURL)
             } else {
                 try await runAVExport(source: sourceURL, ranges: ranges, output: partURL)
+            }
+            if deinterlace, let ffmpeg = ffmpegPath() {
+                let total = ranges.reduce(0) { $0 + $1.end - $1.start }
+                try await removeStripes(ffmpeg, partURL) { progress(min(max($0 / total, 0), 1)) }
             }
             try FileManager.default.moveItem(at: partURL, to: outputURL)
         } catch {
@@ -184,8 +193,31 @@ enum VideoTrimmer {
         ]
     }
 
-    /// ffmpeg を 1 回実行する。
-    private static func runFFmpeg(_ ffmpeg: String, arguments: [String]) async throws {
+    /// インターレースの縞を消して、同じ名前で置き換える。1 コマに重なっている 2 回分の絵を別々のコマに分けるので、コマ数は倍になる (29.97 → 59.94)。
+    /// 縞の印が付いていない動画でも縞が出ていることがあるので、印は見ずに全部のコマにかける。音声は写すだけ
+    private static func removeStripes(_ ffmpeg: String, _ url: URL, reached: @escaping (Double) -> Void) async throws {
+        let work = url.deletingPathExtension().appendingPathExtension("deint").appendingPathExtension(url.pathExtension)
+        defer { try? FileManager.default.removeItem(at: work) }
+        try await runFFmpeg(ffmpeg, arguments: [
+            "-y", "-progress", "pipe:1", "-i", url.path,
+            "-map", "0:V:0", "-map", "0:a?",         // V: 表紙の絵は除く
+            "-vf", "bwdif=mode=send_field:deint=all",
+            // veryfast: 既定 (medium) の 2.6 倍速く、試した動画では画質 (SSIM) も大きさもほぼ同じだった
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+            "-c:a", "copy",
+            work.path,
+        ], reached: reached)
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.moveItem(at: work, to: url)
+    }
+
+    /// ffmpeg の -progress の出力から、書き終えた所 (秒)。まだ無ければ nil
+    static func progressSeconds(_ text: String) -> Double? {
+        text.split(separator: "\n").last { $0.hasPrefix("out_time_us=") }.flatMap { Double($0.dropFirst(12)) }.map { $0 / 1_000_000 }
+    }
+
+    /// ffmpeg を 1 回実行する。reached を渡すと、書き終えた所 (秒) を知らせる (arguments に -progress pipe:1 を付けておく)
+    private static func runFFmpeg(_ ffmpeg: String, arguments: [String], reached: ((Double) -> Void)? = nil) async throws {
         // 進捗ログ（stderr）でパイプが詰まらないよう、一時ファイルへ流す。
         let logURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("moviecutter-ffmpeg-\(UUID().uuidString).log")
@@ -197,6 +229,15 @@ enum VideoTrimmer {
         proc.arguments = arguments
         proc.standardError = logHandle
         proc.standardOutput = logHandle
+        let pipe = reached.map { _ in Pipe() }
+        if let pipe, let reached {
+            proc.standardOutput = pipe
+            pipe.fileHandleForReading.readabilityHandler = { h in
+                let data = h.availableData
+                if data.isEmpty { h.readabilityHandler = nil }   // 終わった
+                if let seconds = progressSeconds(String(decoding: data, as: UTF8.self)) { reached(seconds) }
+            }
+        }
 
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             proc.terminationHandler = { p in
@@ -218,6 +259,9 @@ enum VideoTrimmer {
             }
             do {
                 try proc.run()
+                // 進み具合を知らせる方は長くかかるので、混んでいる時はほかのアプリに譲る。
+                // qualityOfService = .utility は遅いコアだけで動き、空いていても 7 倍かかった (2026-12-26 に計測)
+                if reached != nil { setpriority(PRIO_PROCESS, UInt32(proc.processIdentifier), 10) }
             } catch {
                 try? logHandle.close()
                 try? FileManager.default.removeItem(at: logURL)
@@ -370,5 +414,45 @@ enum VideoTrimmer {
     static func nearestKeyframe(to time: Double, in keyframes: [Double]) -> Double {
         guard !keyframes.isEmpty else { return time }
         return keyframes.min(by: { abs($0 - time) < abs($1 - time) }) ?? time
+    }
+}
+
+/// 動画ごとの書き出しの状態。画面 (CutterView) は選択を変えると作り直されるが、書き出しは裏で続くので、画面の外で覚える
+@MainActor
+final class VideoExports: ObservableObject {
+    static let shared = VideoExports()
+
+    struct State: Equatable {
+        var running: Bool
+        var message: String?
+        var isError = false
+    }
+    @Published private(set) var states: [URL: State] = [:]
+
+    /// 元と同じフォルダ・同じ名前に "_" を足して書き出す (保存ダイアログなし)。同じ動画を書き出している間は何もしない (同じ名前に 2 本書いてしまうため)
+    @discardableResult
+    func start(_ url: URL, ranges: [(start: Double, end: Double)], keyframes: [VideoTrimmer.Keyframe], deinterlace: Bool) -> Task<Void, Never>? {
+        guard states[url]?.running != true else { return nil }
+        let outputURL = VideoTrimmer.outputURL(for: url)
+        let working = "縞を消して書き出しています…"
+        states[url] = State(running: true, message: deinterlace ? working : nil)
+        return Task {
+            do {
+                try await VideoTrimmer.export(sourceURL: url, ranges: ranges, keyframes: keyframes, deinterlace: deinterlace, outputURL: outputURL) { done in
+                    Task { @MainActor in
+                        // 終わった後に届いた分で、結果の表示を消さない
+                        if self.states[url]?.running == true { self.states[url]?.message = "\(working) \(Int(done * 100))%" }
+                    }
+                }
+                states[url] = State(running: false, message: "書き出し完了: \(outputURL.lastPathComponent)")
+            } catch {
+                states[url] = State(running: false, message: error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    /// 結果を見終わった (画面を離れた)。書き出している間は忘れない
+    func forget(_ url: URL) {
+        if states[url]?.running == false { states[url] = nil }
     }
 }

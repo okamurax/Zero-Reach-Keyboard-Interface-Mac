@@ -24,9 +24,9 @@ struct CutterView: View {
     @State private var isAnalyzing = true
     @State private var loadTask: Task<Void, Never>?   // 画面が消えたら取り消す (動画を次々選んだ時に全ファイル走査が積み上がらないように)
 
-    @State private var isExporting = false
-    @State private var statusMessage: String?
-    @State private var isError = false
+    @ObservedObject private var exports = VideoExports.shared
+    private var isExporting: Bool { exports.states[url]?.running == true }
+    @State private var deinterlace = false   // 縞を消して書き出す。動画ごとに選び直す (要らない動画まで作り直さないように)
 
     // 再生をカット範囲内に制限するためのオブザーバ。
     @State private var timeObserver: Any?          // 開始位置ガード用の周期オブザーバ
@@ -97,10 +97,10 @@ struct CutterView: View {
 
             trimControls
 
-            if let statusMessage {
-                Text(statusMessage)
+            if let state = exports.states[url], let message = state.message {
+                Text(message)
                     .font(.callout)
-                    .foregroundColor(isError ? .red : .green)
+                    .foregroundColor(state.isError ? .red : .green)
                     .lineLimit(3)
             }
         }
@@ -114,6 +114,7 @@ struct CutterView: View {
             // 別のファイルを選んだ・窓を閉じた時に音が鳴り続けないよう止める
             player?.pause()
             loadTask?.cancel()
+            exports.forget(url)   // 書き出しの途中なら残り、選び直すとまた出る
             teardownPlaybackObservers()
             if let keyMonitor {
                 NSEvent.removeMonitor(keyMonitor)
@@ -148,7 +149,7 @@ struct CutterView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                 } else {
-                    Text("← → 移動 ・ ↑ ↓ 開始／終了の切替 ・ Space 再生／停止 ・ 再エンコードなし（カットのみ）")
+                    Text("← → 移動 ・ ↑ ↓ 開始／終了の切替 ・ Space 再生／停止 ・ " + (deinterlace ? "映像を作り直す（時間がかかる）" : "再エンコードなし（カットのみ）"))
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
@@ -158,6 +159,10 @@ struct CutterView: View {
                 if isExporting {
                     ProgressView().controlSize(.small)
                 }
+                Toggle("縞を消す", isOn: $deinterlace)
+                    .fixedSize()
+                    .disabled(isExporting)
+                    .help("動く物の輪郭が横縞のギザギザになる動画 (インターレース) を直して書き出す。映像を作り直すので時間がかかる")
                 Button {
                     export(ranges: cutOutRanges)
                 } label: {
@@ -406,28 +411,7 @@ struct CutterView: View {
 
     /// ranges (秒・昇順) を順につないで書き出す。範囲が 1 つなら単純な切り出し
     private func export(ranges: [(start: Double, end: Double)]) {
-        // 保存ダイアログなし。元と同じフォルダ・同じ名前に "_" を足して自動書き出し。
-        let outputURL = VideoTrimmer.outputURL(for: url)
-
-        isExporting = true
-        statusMessage = nil
-
-        Task {
-            do {
-                try await VideoTrimmer.export(sourceURL: url, ranges: ranges, keyframes: keyframes, outputURL: outputURL)
-                await MainActor.run {
-                    isExporting = false
-                    isError = false
-                    statusMessage = "書き出し完了: \(outputURL.lastPathComponent)"
-                }
-            } catch {
-                await MainActor.run {
-                    isExporting = false
-                    isError = true
-                    statusMessage = error.localizedDescription
-                }
-            }
-        }
+        exports.start(url, ranges: ranges, keyframes: keyframes, deinterlace: deinterlace)
     }
 
     // MARK: - Helpers
