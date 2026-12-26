@@ -5,7 +5,7 @@
 // - その下は絞り込み欄。打つたびに中身の一覧を名前で絞る (空白区切りは AND。大文字小文字・全角半角は区別しない)。
 //   右の × か Esc で消す。フォルダを移ると消える。ブックマーク欄は絞らない
 // - その下はブックマーク欄、区切り線、今いるフォルダの中身 (フォルダが先。並びは名前順か追加日順)。隠しファイル・隠しフォルダも薄く出す (.DS_Store は出さない)
-//   一覧表示ではファイルサイズも出す。フォルダのダブルクリックで中へ、ファイル (.app などのパッケージを含む) は関連付けのアプリで開く
+//   サムネイル表示はシェルフと同じ見た目 (枠・名前 3 行・サイズ)。一覧表示でもファイルサイズを出す。フォルダのダブルクリックで中へ、ファイル (.app などのパッケージを含む) は関連付けのアプリで開く
 // - フォルダの ☆ でブックマーク (左右で共通。どちらで付け外ししても両方に出る)。ブックマーク欄は中身と一緒にスクロールせず上に固定
 //   (多すぎる時だけ欄の中でスクロール)。そこで選べば移し先、ダブルクリックでそのファイラーだけがそこへ移る
 //   消えた・ドライブを外したフォルダは薄く出す (外すこともできる)
@@ -213,7 +213,7 @@ final class FilerPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, NST
         table.allowsMultipleSelection = true
 
         let layout = NSCollectionViewFlowLayout()
-        layout.minimumInteritemSpacing = FilerGridItem.gap
+        layout.minimumInteritemSpacing = thumbGap
         layout.minimumLineSpacing = 4
         layout.sectionInset = NSEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
         grid.collectionViewLayout = layout
@@ -222,7 +222,7 @@ final class FilerPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, NST
         grid.backgroundColors = [.clear]
         grid.dataSource = self
         grid.delegate = self
-        grid.register(FilerGridItem.self, forItemWithIdentifier: FilerGridItem.id)
+        grid.register(FilerGridItem.self, forItemWithIdentifier: FilerGridItem.filerID)
         grid.onOpen = { [weak self] i in
             guard let self, self.entries.indices.contains(i) else { return }
             self.open(self.entries[i])
@@ -616,12 +616,12 @@ final class FilerPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, NST
     func collectionView(_ cv: NSCollectionView, numberOfItemsInSection section: Int) -> Int { entries.count }
 
     func collectionView(_ cv: NSCollectionView, itemForRepresentedObjectAt ip: IndexPath) -> NSCollectionViewItem {
-        let item = cv.makeItem(withIdentifier: FilerGridItem.id, for: ip) as! FilerGridItem
+        let item = cv.makeItem(withIdentifier: FilerGridItem.filerID, for: ip) as! FilerGridItem
         let e = entries[ip.item]
         item.url = e.url
-        item.label.stringValue = title(e)
-        item.label.textColor = NSColor.white.withAlphaComponent(0.85 * dim(e))
-        item.view.toolTip = e.url.lastPathComponent
+        item.name = title(e)
+        item.label.textColor = NSColor.white.withAlphaComponent(0.9 * dim(e))
+        item.sizeLabel.stringValue = e.isFolder ? "フォルダ" : e.size
         item.thumb.alphaValue = dim(e)
         styleStar(item.star, e)
         if e.isFolder {
@@ -630,7 +630,7 @@ final class FilerPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, NST
             item.thumb.image = img
         } else {
             item.thumb.image = NSWorkspace.shared.icon(forFile: e.url.path)
-            let req = QLThumbnailGenerator.Request(fileAt: e.url, size: CGSize(width: 56, height: 56),
+            let req = QLThumbnailGenerator.Request(fileAt: e.url, size: thumbSize,
                                                    scale: view.window?.backingScaleFactor ?? 2, representationTypes: .all)
             QLThumbnailGenerator.shared.generateBestRepresentation(for: req) { rep, _ in
                 guard let img = rep?.nsImage else { return }
@@ -643,12 +643,8 @@ final class FilerPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, NST
         return item
     }
 
-    // 横に並ぶ数は「最小幅 (FilerGridItem.minWidth) が入るだけ」で決め、余りは間ではなくセル幅に配る
-    // (固定幅だと余りが全部セルの間に回り、列が広いとスカスカになる)
     func collectionView(_ cv: NSCollectionView, layout: NSCollectionViewLayout, sizeForItemAt ip: IndexPath) -> NSSize {
-        let gap = FilerGridItem.gap, avail = cv.bounds.width - 12   // 左右の sectionInset
-        let n = max(1, floor((avail + gap) / (FilerGridItem.minWidth + gap)))
-        return NSSize(width: floor((avail - gap * (n - 1)) / n), height: FilerGridItem.height)
+        thumbCellSize(listWidth: cv.bounds.width)
     }
 
     func collectionView(_ cv: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
@@ -728,51 +724,23 @@ final class FilerGrid: NSCollectionView {
     }
 }
 
-// サムネイル表示の 1 つ: サムネイル・名前 (2 行まで)・右上の ☆ (フォルダの時)
-final class FilerGridItem: NSCollectionViewItem {
-    static let id = NSUserInterfaceItemIdentifier("FilerGridItem")
-    static let minWidth: CGFloat = 70   // 名前が 2 行で 5〜6 文字ずつ入る幅
-    static let height: CGFloat = 96
-    static let gap: CGFloat = 2
-    let thumb = NSImageView()
-    let label = NSTextField(wrappingLabelWithString: "")
+// サムネイル表示の 1 つ: シェルフと同じ物に、右上の ☆ (フォルダの時) を足す
+final class FilerGridItem: ShelfItem {
+    static let filerID = NSUserInterfaceItemIdentifier("FilerGridItem")
     let star = NSButton()
-    var url: URL?
 
     override func loadView() {
-        let v = NSView()
-        v.wantsLayer = true
-        v.layer?.cornerRadius = 6
-        thumb.imageScaling = .scaleProportionallyUpOrDown
-        label.font = .systemFont(ofSize: 11)
-        label.alignment = .center
-        label.maximumNumberOfLines = 2
-        label.lineBreakMode = .byCharWrapping
-        label.cell?.truncatesLastVisibleLine = true
+        super.loadView()
         star.isBordered = false
         star.imagePosition = .imageOnly
-        for s in [thumb, label, star] as [NSView] {
-            s.translatesAutoresizingMaskIntoConstraints = false
-            v.addSubview(s)
-        }
+        star.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(star)
         NSLayoutConstraint.activate([
-            thumb.topAnchor.constraint(equalTo: v.topAnchor, constant: 4),
-            thumb.centerXAnchor.constraint(equalTo: v.centerXAnchor),
-            thumb.widthAnchor.constraint(equalToConstant: 56),
-            thumb.heightAnchor.constraint(equalToConstant: 56),
-            label.topAnchor.constraint(equalTo: thumb.bottomAnchor, constant: 2),
-            label.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 2),
-            label.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -2),
-            star.topAnchor.constraint(equalTo: v.topAnchor, constant: 2),
-            star.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -2),
+            star.topAnchor.constraint(equalTo: frameBox.topAnchor, constant: 4),
+            star.trailingAnchor.constraint(equalTo: frameBox.trailingAnchor, constant: -4),
             star.widthAnchor.constraint(equalToConstant: 14),
             star.heightAnchor.constraint(equalToConstant: 14),
         ])
-        view = v
-    }
-
-    override var isSelected: Bool {
-        didSet { view.layer?.backgroundColor = isSelected ? mmAccent.withAlphaComponent(0.45).cgColor : nil }
     }
 }
 

@@ -6,7 +6,7 @@
 // - ドラッグでは何も持ち出さない (思わぬ所へ落としてコピーしてしまう事故を防ぐ)。コピー・移動は各列の下のボタンだけ
 // - ダブルクリックで既定アプリで開く。Esc / 閉じるボタンでアプリごと隠す
 // - 窓の左の列: 上半分は Claude Code などを動かすターミナル (TerminalPane)、下半分は選んだファイルのプレビュー
-//   (シェルフかファイラーの、最後に選んだ方)
+//   (シェルフかファイラーの、最後に選んだ方)。プレビューは見出しの行のボタンで畳める。畳んでいる間は中身を読まず、その分ターミナルが高くなる
 //   その右 (シェルフの左) にファイラーが 2 つ (FilerPane.swift)
 // - 列 (左の列・左ファイラー・右ファイラー・シェルフ) の仕切りは左右に動かせ、位置は UserDefaults に残す。
 //   窓の大きさを変えた時はシェルフが伸び縮みする。2 つのファイラーの間の仕切りをダブルクリックすると右の幅を左に揃える
@@ -113,7 +113,16 @@ func applyName(_ item: NSCollectionViewItem, _ label: NSTextField, _ name: Strin
     item.view.toolTip = fitted == name ? nil : name
 }
 
-final class ShelfItem: NSCollectionViewItem {
+// 横に並ぶ数は「サムネイル枠 (96+8) が収まるだけ」で決め、余りはセル幅に均等に配る (シェルフとファイラーで共通)。
+// 固定幅 (96+16) だと Mac 本体の画面 (幅 1/3 ≒ 469) で 4 列に 3px 足りず、3 列でスカスカになっていた
+let thumbGap: CGFloat = 4
+func thumbCellSize(listWidth: CGFloat) -> NSSize {
+    let avail = listWidth - 12   // 左右の sectionInset
+    let n = max(1, floor((avail + thumbGap) / (thumbSize.width + 8 + thumbGap)))
+    return NSSize(width: floor((avail - thumbGap * (n - 1)) / n), height: ShelfItem.height)
+}
+
+class ShelfItem: NSCollectionViewItem {
     static let id = NSUserInterfaceItemIdentifier("ShelfItem")
     let frameBox = NSBox()   // サムネイルの外枠。縦横比の違う画像でもアイテムの範囲が分かるように
     let thumb = NSImageView()
@@ -461,6 +470,7 @@ final class ShelfWindow: NSWindow {
 let leftWidth = 6 * (thumbSize.width + 16) + 5 * 4 + 12
 
 // MARK: - ターミナル (左の列の上半分)
+
 // Claude Code を動かすための端末。画面は WKWebView の中の xterm.js (terminal/。VS Code の端末と同じもの。
 // Windows 側の Tsuzuri の AI の欄と同じ作り)。中のシェルとは疑似端末 (forkpty) でつなぐ。
 // - ~/Downloads でログインシェル (zsh -l -i) を起動し、すぐに claude を動かす。PATH 等は .zprofile / .zshrc のとおり
@@ -500,7 +510,7 @@ enum ClaudeContext {
             # DownloadsShelf のターミナル
             あなた (Claude Code) は、利用者が自作した Mac アプリ DownloadsShelf の窓の左上にあるターミナルで動いている。作業フォルダは ~/Downloads
             窓の列は左から次のとおり。
-            - 左の列: 上がこのターミナル、下がプレビュー欄 (シェルフかファイラーで選んだファイル 1 つの中身を表示)
+            - 左の列: 上がこのターミナル、下がプレビュー欄 (シェルフかファイラーで選んだファイル 1 つの中身を表示。畳んで見出しだけにしていることもある)
             - 左のファイラー・右のファイラー: それぞれフォルダを 1 つ開いて中身を出す。上にブックマーク (左右共通)。
               下のボタンで、選んだ物を相手のファイラーへコピー・移動 (左は右へ、右は左へ)、名前を変更、削除 (ゴミ箱) できる
             - シェルフ (一番右): 次のフォルダのファイルをサムネイルで並べる (区別せず 1 つの一覧)。
@@ -797,7 +807,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
     // 動画の時はプレビュー欄を切り出し画面 (CutterView) に差し替える。preview と同じ場所に重ねる
     let cutterBox = NSView()
     var cutterHost: NSHostingView<AnyView>?
-    var previewURL: URL?
+    var previewURL: URL?   // 選んでいるファイル 1 つ (畳んでいる間も覚える。claude に渡す「プレビュー中のファイル」)
+    // プレビュー欄の見出しの行。右のボタンで畳む・広げる
+    let previewTitle = NSTextField(labelWithString: "")
+    var previewButton: NSButton!
+    var previewCollapsed = UserDefaults.standard.bool(forKey: "previewCollapsed")
+    var previewSize: (half: NSLayoutConstraint, zero: NSLayoutConstraint)!   // 広げている時 (上下半分ずつ) と畳んでいる時
     var filerPick: URL?   // ファイラーで選んだファイル。シェルフの選択を変えるまではこちらをプレビューする
     var filerPickFrom: Int?
     // 切り出し画面をクリックしてから、窓の他の場所をクリックするまでの間。この間だけ ← → ↑ ↓ / Space を切り出し画面に渡す
@@ -850,12 +865,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
         let searchBar = makeSearchBar()
         let content = NSView()
         let pane = terminal.view
-        let previewLine = NSView()   // ターミナルとプレビューの境目
-        previewLine.wantsLayer = true
-        previewLine.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.15).cgColor
+        let previewBar = makePreviewBar()   // ターミナルとプレビューの境目
         // 左の列: 上半分はターミナル、下半分はプレビュー
         let leftColumn = NSView()
-        for v in [pane, previewLine, preview, cutterBox] {
+        for v in [pane, previewBar, preview, cutterBox] {
             v.translatesAutoresizingMaskIntoConstraints = false
             leftColumn.addSubview(v)
         }
@@ -917,12 +930,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
             pane.topAnchor.constraint(equalTo: leftColumn.topAnchor),
             pane.leadingAnchor.constraint(equalTo: leftColumn.leadingAnchor),
             pane.trailingAnchor.constraint(equalTo: leftColumn.trailingAnchor),
-            pane.heightAnchor.constraint(equalTo: preview.heightAnchor),   // 上下半分ずつ
-            previewLine.topAnchor.constraint(equalTo: pane.bottomAnchor),
-            previewLine.leadingAnchor.constraint(equalTo: leftColumn.leadingAnchor),
-            previewLine.trailingAnchor.constraint(equalTo: leftColumn.trailingAnchor),
-            previewLine.heightAnchor.constraint(equalToConstant: 1),
-            preview.topAnchor.constraint(equalTo: previewLine.bottomAnchor),
+            previewBar.topAnchor.constraint(equalTo: pane.bottomAnchor),
+            previewBar.leadingAnchor.constraint(equalTo: leftColumn.leadingAnchor),
+            previewBar.trailingAnchor.constraint(equalTo: leftColumn.trailingAnchor),
+            previewBar.heightAnchor.constraint(equalToConstant: 24),
+            preview.topAnchor.constraint(equalTo: previewBar.bottomAnchor),
             preview.bottomAnchor.constraint(equalTo: leftColumn.bottomAnchor),
             preview.leadingAnchor.constraint(equalTo: leftColumn.leadingAnchor),
             preview.trailingAnchor.constraint(equalTo: leftColumn.trailingAnchor),
@@ -931,6 +943,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
             cutterBox.leadingAnchor.constraint(equalTo: preview.leadingAnchor),
             cutterBox.trailingAnchor.constraint(equalTo: preview.trailingAnchor),
         ])
+        previewSize = (pane.heightAnchor.constraint(equalTo: preview.heightAnchor), preview.heightAnchor.constraint(equalToConstant: 0))
+        applyPreviewCollapsed()
         window.contentView = content
         addTitlebarButtons()
         // 窓の中のクリックで、キーを切り出し画面に渡すかどうかを決める (切り出し画面の中なら渡す、外なら一覧などに戻す)
@@ -1451,17 +1465,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
         return header
     }
 
-    // 横に並ぶ数は「サムネイル枠 (96+8) が収まるだけ」で決め、余りはセル幅に均等に配る。
-    // 固定幅 (96+16) だと Mac 本体の画面 (幅 1/3 ≒ 469) で 4 列に 3px 足りず、3 列でスカスカになっていた
     func collectionView(_ cv: NSCollectionView, layout: NSCollectionViewLayout, sizeForItemAt ip: IndexPath) -> NSSize {
-        let minW = thumbSize.width + 8, gap: CGFloat = 4
+        guard shown[ip.section].box.list else { return thumbCellSize(listWidth: cv.bounds.width) }
         let avail = cv.bounds.width - 12   // 左右の sectionInset
-        if shown[ip.section].box.list {
-            let url = shown[ip.section].files[ip.item]
-            return NSSize(width: avail, height: ShelfListItem.height(name: url.lastPathComponent, size: sizes[url] ?? "", rowWidth: avail))
-        }
-        let n = max(1, floor((avail + gap) / (minW + gap)))
-        return NSSize(width: floor((avail - gap * (n - 1)) / n), height: ShelfItem.height)
+        let url = shown[ip.section].files[ip.item]
+        return NSSize(width: avail, height: ShelfListItem.height(name: url.lastPathComponent, size: sizes[url] ?? "", rowWidth: avail))
     }
 
     // リストは行間を詰める
@@ -1620,6 +1628,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
         let url = filerPick ?? renameTarget
         guard url != previewURL else { return }
         previewURL = url
+        showPreview()
+        writeClaudeState()
+    }
+
+    // previewURL の中身を出す。畳んでいる間は何も読まない (動画のキーフレームの解析もしない)
+    func showPreview() {
+        previewTitle.stringValue = previewURL?.lastPathComponent ?? "プレビュー"
         if let host = cutterHost {
             host.rootView = AnyView(EmptyView())   // 先に中身を消して CutterView の後始末 (再生停止・キー監視の解除) を確実に走らせる
             host.removeFromSuperview()
@@ -1628,6 +1643,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
         cutterActive = false
         // 空の cutterBox でも QuickLook の上に重なっていればクリック・スクロールを奪うので、動画の時だけ出す
         cutterBox.isHidden = true
+        let url = previewCollapsed ? nil : previewURL
         if let url, isVideoFile(url) {
             preview.previewItem = nil
             preview.isHidden = true
@@ -1648,10 +1664,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
             ])
             cutterHost = host
         } else {
-            preview.isHidden = false
+            preview.isHidden = previewCollapsed
             preview.previewItem = url as NSURL?
         }
-        writeClaudeState()
+    }
+
+    // プレビュー欄の見出しの行: 選んでいるファイルの名前と、畳む・広げるボタン
+    func makePreviewBar() -> NSView {
+        let bar = NSView()
+        bar.wantsLayer = true
+        bar.layer?.backgroundColor = mmHeader.cgColor
+        previewTitle.font = .systemFont(ofSize: 11)
+        previewTitle.textColor = mmText
+        previewTitle.lineBreakMode = .byTruncatingMiddle
+        previewTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        previewButton = NSButton(image: NSImage(), target: self, action: #selector(togglePreview))
+        previewButton.isBordered = false
+        previewButton.contentTintColor = mmText
+        for v in [previewTitle, previewButton!] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            bar.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            previewTitle.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 10),
+            previewTitle.trailingAnchor.constraint(lessThanOrEqualTo: previewButton.leadingAnchor, constant: -4),
+            previewTitle.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            previewButton.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -4),
+            previewButton.topAnchor.constraint(equalTo: bar.topAnchor),
+            previewButton.bottomAnchor.constraint(equalTo: bar.bottomAnchor),
+            previewButton.widthAnchor.constraint(equalToConstant: 32),
+        ])
+        return bar
+    }
+
+    @objc func togglePreview() {
+        previewCollapsed.toggle()
+        UserDefaults.standard.set(previewCollapsed, forKey: "previewCollapsed")
+        applyPreviewCollapsed()
+    }
+
+    func applyPreviewCollapsed() {
+        // 両方が同時に効くと高さが決められないので、外してから付ける
+        (previewCollapsed ? previewSize.half : previewSize.zero).isActive = false
+        (previewCollapsed ? previewSize.zero : previewSize.half).isActive = true
+        let (symbol, tip) = previewCollapsed ? ("chevron.up", "プレビューを広げる") : ("chevron.down", "プレビューを畳む (畳んでいる間は中身を読まない)")
+        previewButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)
+        previewButton.toolTip = tip
+        showPreview()
     }
 
     // 選択中のファイル。同じファイルが複数の箱で選ばれていても 1 つに数える
