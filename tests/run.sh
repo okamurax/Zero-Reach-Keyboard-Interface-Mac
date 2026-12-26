@@ -74,6 +74,8 @@ check transfer_more env TMPDIR="$WORK/t/" DS_XVOL="$DS_VOL" "$BIN/transfer_more_
 check rename_more   env TMPDIR="$WORK/t/" DS_EXFAT="$EX_VOL" "$BIN/rename_more_test"
 check build_video_trimmer_test swiftc -O -parse-as-library -o "$BIN/video_trimmer_test" downloads-shelf/VideoTrimmer.swift downloads-shelf/TransferFiles.swift tests/ds_testkit.swift tests/video_trimmer_test.swift
 check video_trimmer env TMPDIR="$WORK/t/" "$BIN/video_trimmer_test"
+check build_movie_player_test swiftc -O -parse-as-library -o "$BIN/movie_player_test" downloads-shelf/MoviePlayer.swift downloads-shelf/TransferFiles.swift tests/ds_testkit.swift tests/movie_player_test.swift
+check movie_player env TMPDIR="$WORK/t/" "$BIN/movie_player_test"
 
 # --- DragTray (画面には出さない) ---
 check build_drag_tray_test swiftc -O -parse-as-library -o "$BIN/drag_tray_test" drag-tray/TrayLogic.swift drag-tray/DragTray.swift downloads-shelf/TransferFiles.swift tests/ds_testkit.swift tests/drag_tray_test.swift

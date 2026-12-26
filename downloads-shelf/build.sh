@@ -23,7 +23,7 @@ cp -R terminal "$APP/Contents/Resources/"   # ターミナルの画面 (xterm.js
 # ビルドできない (2026-11 時点)。26 の SDK に固定する。27 SDK で通るようになったら外す
 export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk
 swiftc -O -swift-version 5 -o "$APP/Contents/MacOS/DownloadsShelf" main.swift DownloadsShelf.swift RenameFile.swift TransferFiles.swift FilerPane.swift ShelfLogic.swift \
-    CutterView.swift PlayerView.swift VideoTrimmer.swift   # 動画のプレビュー欄 (MovieCutter から取り込んだ切り出し画面)
+    MoviePlayer.swift MoviePlayerView.swift CutterView.swift PlayerView.swift VideoTrimmer.swift   # 動画のプレビュー欄 (再生画面と、MovieCutter から取り込んだ切り出し画面)
 codesign --force --sign "$SIGN_ID" "$APP"
 
 # 起動中なら終了させてから差し替える

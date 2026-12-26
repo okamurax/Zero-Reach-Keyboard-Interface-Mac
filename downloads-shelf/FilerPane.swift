@@ -122,6 +122,21 @@ final class FilerPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, NST
     // プレビューに出すファイル (中身の欄でファイルを 1 つだけ選んでいる時)
     var pickedFile: URL? { filerPickedFile(selectedEntries) }
 
+    // 今出ている動画 (並び順)。再生画面の「次・前」でたどる
+    var videos: [URL] { entries.filter { !$0.isFolder && isVideoFile($0.url) }.map { $0.url } }
+
+    // それを選ぶ (手で選んだのと同じ扱い)
+    func select(_ url: URL) {
+        guard let i = entries.firstIndex(where: { $0.url == url }) else { return }
+        restoring = true
+        pinTable.deselectAll(nil)
+        selectContent([i])
+        restoring = false
+        if gridMode { grid.scrollToItems(at: [IndexPath(item: i, section: 0)], scrollPosition: .nearestHorizontalEdge) }
+        else { table.scrollRowToVisible(i) }
+        selectionChanged(byUser: true)
+    }
+
     private var contentSelection: IndexSet {
         let s = gridMode ? IndexSet(grid.selectionIndexPaths.map { $0.item }) : table.selectedRowIndexes
         return s.filteredIndexSet { entries.indices.contains($0) }

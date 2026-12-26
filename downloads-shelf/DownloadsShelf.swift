@@ -10,7 +10,7 @@
 //   その右 (シェルフの左) にファイラーが 2 つ (FilerPane.swift)
 // - 列 (左の列・左ファイラー・右ファイラー・シェルフ) の仕切りは左右に動かせ、位置は UserDefaults に残す。
 //   窓の大きさを変えた時はシェルフが伸び縮みする。2 つのファイラーの間の仕切りをダブルクリックすると右の幅を左に揃える
-//   (動画は切り出し画面 CutterView。クリックしてから外をクリックするまで ← → ↑ ↓ / Space はそちらが受ける)
+//   (動画は再生画面 MoviePlayerView か切り出し画面 CutterView。クリックしてから外をクリックするまで、Space などはそちらが受ける)
 // - 名前の下にファイルサイズ (Finder と同じ表記)
 // - 名前は文字単位で折り返す (サムネイル 3 行・リスト 2 行まで)。それでも入らない長い名前だけ真ん中を … で詰め、
 //   ホバーでフルネームを出す
@@ -43,6 +43,7 @@ import AppKit
 import Carbon.HIToolbox
 import QuickLookThumbnailing
 import Quartz   // QLPreviewView (左下のプレビュー欄)
+import Combine
 import SwiftUI  // 動画のプレビュー欄 (CutterView)
 import WebKit   // ターミナルの画面 (xterm.js)
 
@@ -470,6 +471,41 @@ final class ShelfWindow: NSWindow {
 let leftWidth = 6 * (thumbSize.width + 16) + 5 * 4 + 12
 
 // MARK: - ターミナル (左の列の上半分)
+// 取り出した再生の窓。閉じると再生も終わる。シェルフの窓を隠しても残る
+final class MovieWindow: NSWindow, NSWindowDelegate {
+    let movie: MoviePlayer
+    var onClose: (() -> Void)?
+    private var titleWatch: AnyCancellable?
+
+    init(_ movie: MoviePlayer, on screen: NSScreen?) {
+        self.movie = movie
+        let area = (screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
+        // 動画の縦横比で、画面の 6 割に収める。下はシークバーとボタンの分
+        let natural = movie.player.currentItem?.presentationSize ?? .zero
+        let video = natural.width > 0 && natural.height > 0 ? natural : NSSize(width: 16, height: 9)
+        let controls: CGFloat = 80, scale = min(area.width * 0.6 / video.width, (area.height * 0.6 - controls) / video.height)
+        let size = NSSize(width: max(400, video.width * scale), height: video.height * scale + controls)
+        super.init(contentRect: NSRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height),
+                   styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        canHide = false
+        collectionBehavior = [.fullScreenPrimary]
+        appearance = NSAppearance(named: .darkAqua)
+        backgroundColor = mmSidebar
+        contentMinSize = NSSize(width: 360, height: 240)
+        delegate = self
+        let host = NSHostingView(rootView: MoviePlayerView(movie: movie, acceptsKeys: { [weak self] in self?.isKeyWindow == true }).padding(10))
+        host.sizingOptions = []
+        contentView = host
+        titleWatch = movie.$url.sink { [weak self] in self?.title = $0.lastPathComponent }   // 「次・前」で変わる
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        movie.stop()
+        contentView = nil
+        onClose?()
+    }
+}
 
 // Claude Code を動かすための端末。画面は WKWebView の中の xterm.js (terminal/。VS Code の端末と同じもの。
 // Windows 側の Tsuzuri の AI の欄と同じ作り)。中のシェルとは疑似端末 (forkpty) でつなぐ。
@@ -804,13 +840,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
     var columns: ColumnSplitView!   // 左の列・左ファイラー・右ファイラー・シェルフ。仕切りは動かせる
     var placed = false              // 窓の位置・大きさと列の仕切りを戻したか (初めて出す時に 1 回だけ)
     let preview = QLPreviewView(frame: .zero, style: .normal)!   // 選択が 1 つの時、その中身を出す
-    // 動画の時はプレビュー欄を切り出し画面 (CutterView) に差し替える。preview と同じ場所に重ねる
+    // 動画の時はプレビュー欄を再生画面 (MoviePlayerView) か切り出し画面 (CutterView) に差し替える。preview と同じ場所に重ねる
     let cutterBox = NSView()
     var cutterHost: NSHostingView<AnyView>?
     var previewURL: URL?   // 選んでいるファイル 1 つ (畳んでいる間も覚える。claude に渡す「プレビュー中のファイル」)
     // プレビュー欄の見出しの行。右のボタンで畳む・広げる
     let previewTitle = NSTextField(labelWithString: "")
     var previewButton: NSButton!
+    let videoMode = NSSegmentedControl(labels: ["再生", "切り出し"], trackingMode: .selectOne, target: nil, action: nil)   // 動画の時だけ出す
+    var movie: MoviePlayer?      // プレビュー欄で再生中の動画
+    var playNext = false         // 次に出す動画は、すぐ再生を始める (「次・前」で選んだ時)
+    var movieWindows: [MovieWindow] = []   // 取り出した再生の窓
     var previewCollapsed = UserDefaults.standard.bool(forKey: "previewCollapsed")
     var previewSize: (half: NSLayoutConstraint, zero: NSLayoutConstraint)!   // 広げている時 (上下半分ずつ) と畳んでいる時
     var filerPick: URL?   // ファイラーで選んだファイル。シェルフの選択を変えるまではこちらをプレビューする
@@ -1074,6 +1114,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
     // 前のアプリにフォーカスが戻る。編集中の正規表現は隠す前に確定させる
     func hide() {
         endEditing()
+        // 取り出した再生の窓は残る (canHide = false)。その時は先にこの窓を外しておく (再生の窓を押しただけで、この窓まで戻ってこないように)
+        if !movieWindows.isEmpty { window.orderOut(nil) }
         NSApp.hide(nil)
     }
 
@@ -1633,25 +1675,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
     }
 
     // previewURL の中身を出す。畳んでいる間は何も読まない (動画のキーフレームの解析もしない)
-    func showPreview() {
+    // blank は、再生を別の窓へ取り出した後 (同じ動画を 2 つ出さない)
+    func showPreview(blank: Bool = false) {
         previewTitle.stringValue = previewURL?.lastPathComponent ?? "プレビュー"
+        videoMode.isHidden = previewCollapsed || previewURL.map(isVideoFile) != true
         if let host = cutterHost {
             host.rootView = AnyView(EmptyView())   // 先に中身を消して CutterView の後始末 (再生停止・キー監視の解除) を確実に走らせる
             host.removeFromSuperview()
             cutterHost = nil
         }
+        movie?.stop()
+        movie = nil
+        let play = playNext
+        playNext = false
         cutterActive = false
         // 空の cutterBox でも QuickLook の上に重なっていればクリック・スクロールを奪うので、動画の時だけ出す
         cutterBox.isHidden = true
-        let url = previewCollapsed ? nil : previewURL
+        let url = previewCollapsed || blank ? nil : previewURL
         if let url, isVideoFile(url) {
             preview.previewItem = nil
             preview.isHidden = true
             cutterBox.isHidden = false
-            let view = CutterView(url: url, acceptsKeys: { [weak self] in
+            let acceptsKeys = { [weak self] in
                 guard let self else { return false }
                 return self.cutterActive && self.window.isKeyWindow
-            })
+            }
+            let view: AnyView
+            if videoMode.selectedSegment == 1 {
+                view = AnyView(CutterView(url: url, acceptsKeys: acceptsKeys))
+            } else {
+                let m = MoviePlayer(url, play: play)
+                m.list = { [weak self] in self?.videosAroundPick().urls ?? [] }
+                m.onStep = { [weak self] in
+                    self?.playNext = true
+                    self?.videosAroundPick().select($0)
+                }
+                movie = m
+                view = AnyView(MoviePlayerView(movie: m, acceptsKeys: acceptsKeys, onDetach: { [weak self] in self?.detachMovie() }))
+            }
             let host = NSHostingView(rootView: AnyView(view.padding(10)))
             host.sizingOptions = []   // 中身の最小サイズで窓を押し広げない (プレビュー欄の大きさに収める)
             host.translatesAutoresizingMaskIntoConstraints = false
@@ -1669,7 +1730,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
         }
     }
 
-    // プレビュー欄の見出しの行: 選んでいるファイルの名前と、畳む・広げるボタン
+    // プレビュー中の動画を選んだ一覧 (ファイラーか、シェルフの箱) に出ている動画と、その中の 1 つを選ぶ手順
+    func videosAroundPick() -> (urls: [URL], select: (URL) -> Void) {
+        if filerPick != nil, let i = filerPickFrom { return (filers[i].videos, filers[i].select) }
+        guard let section = collection.selectionIndexPaths.first?.section, shown.indices.contains(section) else { return ([], { _ in }) }
+        return (shown[section].files.filter(isVideoFile), { [weak self] url in
+            guard let self, let i = self.shown[section].files.firstIndex(of: url) else { return }
+            let ip: Set = [IndexPath(item: i, section: section)]
+            self.collection.selectionIndexPaths = ip
+            self.collection.scrollToItems(at: ip, scrollPosition: .nearestHorizontalEdge)
+            self.shelfSelected()
+        })
+    }
+
+    // 再生中の動画を別の窓に取り出す。再生は途切れない。プレビュー欄は空になり、次に選んだ物をまた出す
+    func detachMovie() {
+        guard let m = movie else { return }
+        let list = videosAroundPick().urls   // 窓の「次・前」は、取り出した時の並びをたどる (この窓の選択とは関係なく動く)
+        m.list = { list }
+        m.onStep = nil
+        movie = nil                          // 止めずに渡す
+        showPreview(blank: true)
+        let w = MovieWindow(m, on: window.screen)
+        w.onClose = { [weak self, weak w] in self?.movieWindows.removeAll { $0 === w } }
+        movieWindows.append(w)
+        w.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func videoModeChanged() {
+        UserDefaults.standard.set(videoMode.selectedSegment == 1, forKey: "previewCutter")
+        showPreview()
+    }
+
+    // プレビュー欄の見出しの行: 選んでいるファイルの名前と、動画の時の「再生 / 切り出し」、畳む・広げるボタン
     func makePreviewBar() -> NSView {
         let bar = NSView()
         bar.wantsLayer = true
@@ -1681,13 +1774,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSCollectionViewDataSo
         previewButton = NSButton(image: NSImage(), target: self, action: #selector(togglePreview))
         previewButton.isBordered = false
         previewButton.contentTintColor = mmText
-        for v in [previewTitle, previewButton!] as [NSView] {
+        videoMode.controlSize = .small
+        videoMode.font = .systemFont(ofSize: 10)
+        videoMode.selectedSegment = UserDefaults.standard.bool(forKey: "previewCutter") ? 1 : 0
+        videoMode.target = self
+        videoMode.action = #selector(videoModeChanged)
+        for v in [previewTitle, videoMode, previewButton!] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             bar.addSubview(v)
         }
         NSLayoutConstraint.activate([
             previewTitle.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 10),
-            previewTitle.trailingAnchor.constraint(lessThanOrEqualTo: previewButton.leadingAnchor, constant: -4),
+            previewTitle.trailingAnchor.constraint(lessThanOrEqualTo: videoMode.leadingAnchor, constant: -6),
+            videoMode.trailingAnchor.constraint(equalTo: previewButton.leadingAnchor, constant: -4),
+            videoMode.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
             previewTitle.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
             previewButton.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -4),
             previewButton.topAnchor.constraint(equalTo: bar.topAnchor),

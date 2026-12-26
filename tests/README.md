@@ -53,6 +53,7 @@ SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk swiftc -typecheck 
 | `ds_testkit.swift` | DownloadsShelf のテストの共通の道具 (印、機能 × 種類の件数表、子プロセスで回す仕組み) |
 | `shelf_logic_test.swift`、`transfer_more_test.swift`、`rename_more_test.swift` | DownloadsShelf の箱・検索・並び・ファイラー・コピー・移動・名前の変更 (exFAT のディスクイメージでの変更も) |
 | `video_trimmer_test.swift` | 動画の切り出し。合成した動画を本物の書き出しに通し、残ったコマが元の何コマ目かまで見る。「縞を消す」は縞にする前の絵と比べる (ffmpeg が無ければ飛ばす) |
+| `movie_player_test.swift` | 動画の再生 (再生・一時停止・シーク・リピート・次と前・音量の引き継ぎ・読めない形式)。音の無い 1 秒の動画を本物の AVPlayer で再生する (画面と取り出した窓は試さない。ffmpeg が無ければ飛ばす) |
 | `drag_tray_test.swift` | DragTray の一覧 (検査用のクリップボードから)・持ち出し (コピー・移動・ショートカット)・出す場所・隠れ方 (本物のマウスとホットキーは試さない) |
 | `TEST-PLAN.md`、`TEST-REPORT.md` | 前回のフルテストの計画と結果 |
 | `fortivpn-menu/tests/` | FortiVPNMenu のテスト (独立したサブプロジェクトなので別置き。中身は同フォルダの run.sh の冒頭) |

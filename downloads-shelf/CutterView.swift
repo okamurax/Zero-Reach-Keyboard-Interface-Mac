@@ -428,7 +428,7 @@ struct CutterView: View {
 
 /// 自分の範囲の上で起きたスクロールを、音量の増減 (下へで +) にして渡す。
 /// クリックは素通しさせたいので、ビューで受けずに窓のスクロールを横から見て位置で判定する
-private struct ScrollWheelCatcher: NSViewRepresentable {
+struct ScrollWheelCatcher: NSViewRepresentable {
     let onScroll: (Double) -> Void
 
     func makeNSView(context: Context) -> CatcherView { CatcherView() }
